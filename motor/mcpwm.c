@@ -95,6 +95,11 @@ static volatile bool dccal_done;
 static volatile bool sensorless_now;
 static volatile int hall_detect_table[8][7];
 static volatile bool init_done = false;
+static volatile bool mcpwm_adc_irq_is_armed = false;
+static volatile uint8_t adc_dma_done = 0U;
+static volatile uint16_t adc1_dma_buf[HW_ADC_NBR_CONV];
+static volatile uint16_t adc2_dma_buf[HW_ADC_NBR_CONV];
+static volatile uint16_t adc3_dma_buf[HW_ADC_NBR_CONV];
 static volatile mc_comm_mode comm_mode_next;
 static volatile float m_pll_phase;
 static volatile float m_pll_speed;
@@ -157,7 +162,8 @@ static void commutate(int steps);
 static void set_next_timer_settings(mc_timer_struct *settings);
 static void update_timer_attempt(void);
 static void set_switching_frequency(float frequency);
-static void do_dc_cal(void);
+static bool do_dc_cal(void);
+static void adc_hw_stop(void);
 static void pll_run(float phase, float dt, volatile float *phase_var,
 		volatile float *speed_var);
 static bool adc_wait_ready(adc_type *adc);
@@ -222,7 +228,9 @@ static void phase_output_config(tmr_channel_select_type channel,
 void mcpwm_init(volatile mc_configuration *configuration) {
 	utils_sys_lock_cnt();
 
-	init_done= false;
+	init_done = false;
+	mcpwm_adc_irq_is_armed = false;
+	adc_dma_done = 0U;
 
 	conf = configuration;
 
@@ -379,31 +387,45 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	tmr_event_sw_trigger(TMR1, TMR_OVERFLOW_SWTRIG);
 	tmr_event_sw_trigger(TMR8, TMR_OVERFLOW_SWTRIG);
 
-	/* DMA1 channel 1 reads the AT32 common triple-ADC data register. */
+	/* In independent mode every ADC owns one small ordinary-conversion DMA. */
 	dma_reset(DMA1_CHANNEL1);
+	dma_reset(DMA1_CHANNEL2);
+	dma_reset(DMA1_CHANNEL3);
 	dma_default_para_init(&dma);
-	dma.buffer_size = HW_ADC_CHANNELS;
+	dma.buffer_size = HW_ADC_NBR_CONV;
 	dma.direction = DMA_DIR_PERIPHERAL_TO_MEMORY;
-	dma.memory_base_addr = (uint32_t)&ADC_Value[0];
+	dma.memory_base_addr = (uint32_t)&adc1_dma_buf[0];
 	dma.memory_data_width = DMA_MEMORY_DATA_WIDTH_HALFWORD;
 	dma.memory_inc_enable = TRUE;
-	dma.peripheral_base_addr = (uint32_t)&ADCCOM->codt;
+	dma.peripheral_base_addr = (uint32_t)&ADC1->odt;
 	dma.peripheral_data_width = DMA_PERIPHERAL_DATA_WIDTH_HALFWORD;
 	dma.peripheral_inc_enable = FALSE;
 	dma.priority = DMA_PRIORITY_HIGH;
 	dma.loop_mode_enable = TRUE;
 	dma_init(DMA1_CHANNEL1, &dma);
+	dma.memory_base_addr = (uint32_t)&adc2_dma_buf[0];
+	dma.peripheral_base_addr = (uint32_t)&ADC2->odt;
+	dma_init(DMA1_CHANNEL2, &dma);
+	dma.memory_base_addr = (uint32_t)&adc3_dma_buf[0];
+	dma.peripheral_base_addr = (uint32_t)&ADC3->odt;
+	dma_init(DMA1_CHANNEL3, &dma);
 	dmamux_enable(DMA1, TRUE);
 	dmamux_init(DMA1MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC1);
-	dma_flag_clear(DMA1_GL1_FLAG);
+	dmamux_init(DMA1MUX_CHANNEL2, DMAMUX_DMAREQ_ID_ADC2);
+	dmamux_init(DMA1MUX_CHANNEL3, DMAMUX_DMAREQ_ID_ADC3);
+	dma_flag_clear(DMA1_GL1_FLAG | DMA1_GL2_FLAG | DMA1_GL3_FLAG);
 	dma_interrupt_enable(DMA1_CHANNEL1, DMA_FDT_INT, TRUE);
 	dma_interrupt_enable(DMA1_CHANNEL1, DMA_DTERR_INT, TRUE);
+	dma_interrupt_enable(DMA1_CHANNEL2, DMA_FDT_INT, TRUE);
+	dma_interrupt_enable(DMA1_CHANNEL2, DMA_DTERR_INT, TRUE);
+	dma_interrupt_enable(DMA1_CHANNEL3, DMA_FDT_INT, TRUE);
+	dma_interrupt_enable(DMA1_CHANNEL3, DMA_DTERR_INT, TRUE);
 
 	adc_common_default_para_init(&adc_common);
-	adc_common.combine_mode = ADC_ORDINARY_SMLT_ONLY_TWOSLAVE_MODE;
+	adc_common.combine_mode = ADC_INDEPENDENT_MODE;
 	adc_common.div = ADC_HCLK_DIV_4;
-	adc_common.common_dma_mode = ADC_COMMON_DMAMODE_1;
-	adc_common.common_dma_request_repeat_state = TRUE;
+	adc_common.common_dma_mode = ADC_COMMON_DMAMODE_DISABLE;
+	adc_common.common_dma_request_repeat_state = FALSE;
 	adc_common.sampling_interval = ADC_SAMPLING_INTERVAL_5CYCLES;
 	adc_common.tempervintrv_state = TRUE;
 	adc_common.vbat_state = FALSE;
@@ -423,26 +445,21 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_TMR8CH1,
 		ADC_ORDINARY_TRIG_EDGE_FALLING);
 	adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_TMR8CH1,
-		ADC_ORDINARY_TRIG_EDGE_NONE);
+		ADC_ORDINARY_TRIG_EDGE_FALLING);
 	adc_ordinary_conversion_trigger_set(ADC3, ADC_ORDINARY_TRIG_TMR8CH1,
-		ADC_ORDINARY_TRIG_EDGE_NONE);
+		ADC_ORDINARY_TRIG_EDGE_FALLING);
 	adc_preempt_conversion_trigger_set(ADC1, ADC_PREEMPT_TRIG_TMR1CH4,
 		ADC_PREEMPT_TRIG_EDGE_FALLING);
 	adc_preempt_conversion_trigger_set(ADC2, ADC_PREEMPT_TRIG_TMR8CH2,
 		ADC_PREEMPT_TRIG_EDGE_FALLING);
-#ifdef HW_HAS_3_SHUNTS
 	adc_preempt_conversion_trigger_set(ADC3, ADC_PREEMPT_TRIG_TMR8CH3,
 		ADC_PREEMPT_TRIG_EDGE_FALLING);
-#else
-	adc_preempt_conversion_trigger_set(ADC3, ADC_PREEMPT_TRIG_TMR8CH3,
-		ADC_PREEMPT_TRIG_EDGE_NONE);
-#endif
-	adc_dma_mode_enable(ADC1, FALSE);
-	adc_dma_mode_enable(ADC2, FALSE);
-	adc_dma_mode_enable(ADC3, FALSE);
-	adc_dma_request_repeat_enable(ADC1, FALSE);
-	adc_dma_request_repeat_enable(ADC2, FALSE);
-	adc_dma_request_repeat_enable(ADC3, FALSE);
+	adc_dma_mode_enable(ADC1, TRUE);
+	adc_dma_mode_enable(ADC2, TRUE);
+	adc_dma_mode_enable(ADC3, TRUE);
+	adc_dma_request_repeat_enable(ADC1, TRUE);
+	adc_dma_request_repeat_enable(ADC2, TRUE);
+	adc_dma_request_repeat_enable(ADC3, TRUE);
 	hw_setup_adc_channels();
 	adc_interrupt_enable(ADC1, ADC_PCCE_INT, TRUE);
 	adc_interrupt_enable(ADC1, ADC_OCCO_INT, TRUE);
@@ -455,19 +472,22 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	if (!adc_wait_ready(ADC1) || !adc_wait_ready(ADC2) ||
 			!adc_wait_ready(ADC3) || !adc_calibrate(ADC1) ||
 			!adc_calibrate(ADC2) || !adc_calibrate(ADC3)) {
-		adc_enable(ADC1, FALSE);
-		adc_enable(ADC2, FALSE);
-		adc_enable(ADC3, FALSE);
+		adc_hw_stop();
 		utils_sys_unlock_cnt();
 		return;
 	}
 	adc_flag_clear(ADC1, ADC_PCCE_FLAG | ADC_OCCO_FLAG);
 	adc_flag_clear(ADC2, ADC_OCCO_FLAG);
 	adc_flag_clear(ADC3, ADC_OCCO_FLAG);
-	dma_flag_clear(DMA1_GL1_FLAG);
+	dma_flag_clear(DMA1_GL1_FLAG | DMA1_GL2_FLAG | DMA1_GL3_FLAG);
 	nvicEnableVector((uint32_t)DMA1_Channel1_IRQn, MCPWM_ADC_IRQ_PRIORITY);
+	nvicEnableVector((uint32_t)DMA1_Channel2_IRQn, MCPWM_ADC_IRQ_PRIORITY);
+	nvicEnableVector((uint32_t)DMA1_Channel3_IRQn, MCPWM_ADC_IRQ_PRIORITY);
 	nvicEnableVector((uint32_t)ADC1_2_3_IRQn, MCPWM_ADC_IRQ_PRIORITY + 1U);
 	dma_channel_enable(DMA1_CHANNEL1, TRUE);
+	dma_channel_enable(DMA1_CHANNEL2, TRUE);
+	dma_channel_enable(DMA1_CHANNEL3, TRUE);
+	mcpwm_adc_irq_is_armed = true;
 
 	/* Force the safe bridge state before reconnecting timer outputs to GPIO. */
 	stop_pwm_hw();
@@ -497,7 +517,10 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	// Calibrate current offset
 	ENABLE_GATE();
 	DCCAL_OFF();
-	do_dc_cal();
+	if (!do_dc_cal()) {
+		adc_hw_stop();
+		return;
+	}
 
 	// Start threads
 	timer_thd_stop = false;
@@ -530,12 +553,70 @@ void mcpwm_deinit(void) {
 		chThdSleepMilliseconds(1);
 	}
 
+	adc_hw_stop();
+	tmr_reset(TMR1);
+	tmr_reset(TMR8);
+	adc_reset();
+	dma_reset(DMA1_CHANNEL1);
+	dma_reset(DMA1_CHANNEL2);
+	dma_reset(DMA1_CHANNEL3);
+}
+
+bool mcpwm_init_done(void) {
+	return init_done;
+}
+
+bool mcpwm_adc_irq_armed(void) {
+	return mcpwm_adc_irq_is_armed;
+}
+
+void mcpwm_adc_dma_int_handler(uint8_t completed_adc_mask) {
+	if (!mcpwm_adc_irq_is_armed) {
+		return;
+	}
+
+	adc_dma_done |= completed_adc_mask;
+	if (adc_dma_done != 0x07U) {
+		return;
+	}
+
+	/* All three ordinary sequences now belong to the same sample frame. */
+	__DMB();
+	adc_dma_done = 0U;
+	for (uint32_t rank = 0U; rank < HW_ADC_NBR_CONV; rank++) {
+		ADC_Value[(rank * 3U) + 0U] = adc1_dma_buf[rank];
+		ADC_Value[(rank * 3U) + 1U] = adc2_dma_buf[rank];
+		ADC_Value[(rank * 3U) + 2U] = adc3_dma_buf[rank];
+	}
+	__DMB();
+	mcpwm_adc_int_handler(NULL, 0U);
+}
+
+void mcpwm_adc_dma_error_handler(void) {
+	if (mcpwm_adc_irq_is_armed) {
+		adc_hw_stop();
+		init_done = false;
+	}
+}
+
+static void adc_hw_stop(void) {
+	mcpwm_adc_irq_is_armed = false;
+	adc_dma_done = 0U;
+	DISABLE_GATE();
+	DCCAL_OFF();
 	nvicDisableVector((uint32_t)DMA1_Channel1_IRQn);
+	nvicDisableVector((uint32_t)DMA1_Channel2_IRQn);
+	nvicDisableVector((uint32_t)DMA1_Channel3_IRQn);
 	nvicDisableVector((uint32_t)ADC1_2_3_IRQn);
 	dma_channel_enable(DMA1_CHANNEL1, FALSE);
+	dma_channel_enable(DMA1_CHANNEL2, FALSE);
+	dma_channel_enable(DMA1_CHANNEL3, FALSE);
 	adc_interrupt_enable(ADC1, ADC_PCCE_INT | ADC_OCCO_INT, FALSE);
 	adc_interrupt_enable(ADC2, ADC_OCCO_INT, FALSE);
 	adc_interrupt_enable(ADC3, ADC_OCCO_INT, FALSE);
+	adc_dma_mode_enable(ADC1, FALSE);
+	adc_dma_mode_enable(ADC2, FALSE);
+	adc_dma_mode_enable(ADC3, FALSE);
 	adc_enable(ADC1, FALSE);
 	adc_enable(ADC2, FALSE);
 	adc_enable(ADC3, FALSE);
@@ -549,14 +630,6 @@ void mcpwm_deinit(void) {
 	palSetPadMode(GPIOB, 13U, PAL_MODE_INPUT);
 	palSetPadMode(GPIOB, 14U, PAL_MODE_INPUT);
 	palSetPadMode(GPIOB, 15U, PAL_MODE_INPUT);
-	tmr_reset(TMR1);
-	tmr_reset(TMR8);
-	adc_reset();
-	dma_reset(DMA1_CHANNEL1);
-}
-
-bool mcpwm_init_done(void) {
-	return init_done;
 }
 
 void mcpwm_set_configuration(volatile mc_configuration *configuration) {
@@ -594,7 +667,7 @@ void mcpwm_init_hall_table(int8_t *table) {
 	}
 }
 
-static void do_dc_cal(void) {
+static bool do_dc_cal(void) {
 	DCCAL_ON();
 
 	// Wait max 5 seconds
@@ -616,7 +689,15 @@ static void do_dc_cal(void) {
 #endif
 
 	curr_start_samples = 0;
-	while(curr_start_samples < 4000) {};
+	systime_t sample_start = chVTGetSystemTimeX();
+	while (curr_start_samples < 4000) {
+		if (UTILS_AGE_S(sample_start) > 1.0) {
+			DCCAL_OFF();
+			dccal_done = false;
+			return false;
+		}
+		chThdSleepMilliseconds(1);
+	}
 	curr0_offset = curr0_sum / curr_start_samples;
 	curr1_offset = curr1_sum / curr_start_samples;
 
@@ -626,6 +707,7 @@ static void do_dc_cal(void) {
 
 	DCCAL_OFF();
 	dccal_done = true;
+	return true;
 }
 
 static void pll_run(float phase, float dt, volatile float *phase_var,
@@ -1525,7 +1607,7 @@ void mcpwm_adc_inj_int_handler(void) {
 	float curr1 = HW_GET_INJ_CURR2();
 
 	float curr0_2 = HW_GET_INJ_CURR1_S2();
-	float curr1_2 = HW_GET_INJ_CURR1_S2();
+	float curr1_2 = HW_GET_INJ_CURR2_S2();
 
 #ifdef HW_HAS_3_SHUNTS
 	float curr2 = HW_GET_INJ_CURR3();

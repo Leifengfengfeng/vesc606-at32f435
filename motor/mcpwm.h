@@ -26,6 +26,7 @@
 void mcpwm_init(volatile mc_configuration *configuration);
 void mcpwm_deinit(void);
 bool mcpwm_init_done(void);
+bool mcpwm_adc_irq_armed(void);
 void mcpwm_set_configuration(volatile mc_configuration *configuration);
 void mcpwm_init_hall_table(int8_t *table);
 void mcpwm_set_duty(float dutyCycle);
@@ -75,6 +76,8 @@ void drv8323s_dccal_off(void);
 // Interrupt handlers
 void mcpwm_adc_inj_int_handler(void);
 void mcpwm_adc_int_handler(void *p, uint32_t flags);
+void mcpwm_adc_dma_int_handler(uint8_t completed_adc_mask);
+void mcpwm_adc_dma_error_handler(void);
 
 // External variables
 extern volatile float mcpwm_detect_currents[];

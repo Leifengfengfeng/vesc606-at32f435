@@ -3266,9 +3266,9 @@ OSAL_IRQ_HANDLER(Vector120)
 	if (dma_interrupt_flag_get(DMA1_FDT1_FLAG) != RESET)
 	{
 		dma_flag_clear(DMA1_FDT1_FLAG);
-		if (mcpwm_init_done())
+		if (mcpwm_adc_irq_armed())
 		{
-			mcpwm_adc_int_handler(NULL, 0U);
+			mcpwm_adc_dma_int_handler(1U << 0);
 		}
 		else if (mcpwm_foc_init_done())
 		{
@@ -3279,16 +3279,49 @@ OSAL_IRQ_HANDLER(Vector120)
 	{
 		dma_flag_clear(DMA1_DTERR1_FLAG);
 		dma_channel_enable(DMA1_CHANNEL1, FALSE);
-		if (mcpwm_init_done())
+		if (mcpwm_adc_irq_armed())
 		{
-			tmr_output_enable(TMR1, FALSE);
-			tmr_output_enable(TMR8, FALSE);
+			mcpwm_adc_dma_error_handler();
 		}
 		else if (mcpwm_foc_init_done())
 		{
 			tmr_counter_enable(TMR2, FALSE);
 			stop_pwm_hw((motor_all_state_t *)&m_motor_1);
 		}
+	}
+	OSAL_IRQ_EPILOGUE();
+}
+
+OSAL_IRQ_HANDLER(Vector124)
+{
+	OSAL_IRQ_PROLOGUE();
+	if (dma_interrupt_flag_get(DMA1_FDT2_FLAG) != RESET)
+	{
+		dma_flag_clear(DMA1_FDT2_FLAG);
+		mcpwm_adc_dma_int_handler(1U << 1);
+	}
+	if (dma_interrupt_flag_get(DMA1_DTERR2_FLAG) != RESET)
+	{
+		dma_flag_clear(DMA1_DTERR2_FLAG);
+		dma_channel_enable(DMA1_CHANNEL2, FALSE);
+		mcpwm_adc_dma_error_handler();
+	}
+	OSAL_IRQ_EPILOGUE();
+}
+
+OSAL_IRQ_HANDLER(Vector128)
+{
+	OSAL_IRQ_PROLOGUE();
+	if (dma_interrupt_flag_get(DMA1_FDT3_FLAG) != RESET)
+	{
+		dma_flag_clear(DMA1_FDT3_FLAG);
+		mcpwm_adc_dma_int_handler(1U << 2);
+	}
+	if (dma_interrupt_flag_get(DMA1_DTERR3_FLAG) != RESET)
+	{
+		dma_flag_clear(DMA1_DTERR3_FLAG);
+		dma_channel_enable(DMA1_CHANNEL3, FALSE);
+		mcpwm_adc_dma_error_handler();
 	}
 	OSAL_IRQ_EPILOGUE();
 }
@@ -3300,7 +3333,7 @@ OSAL_IRQ_HANDLER(Vector88)
 	if (adc_flag_get(ADC1, ADC_PCCE_FLAG) != RESET)
 	{
 		adc_flag_clear(ADC1, ADC_PCCE_FLAG);
-		if (mcpwm_init_done())
+		if (mcpwm_adc_irq_armed())
 		{
 			mc_interface_adc_inj_int_handler();
 		}
@@ -3323,14 +3356,13 @@ OSAL_IRQ_HANDLER(Vector88)
 	}
 	if (overflow)
 	{
-		dma_channel_enable(DMA1_CHANNEL1, FALSE);
-		if (mcpwm_init_done())
+		if (mcpwm_adc_irq_armed())
 		{
-			tmr_output_enable(TMR1, FALSE);
-			tmr_output_enable(TMR8, FALSE);
+			mcpwm_adc_dma_error_handler();
 		}
 		else if (mcpwm_foc_init_done())
 		{
+			dma_channel_enable(DMA1_CHANNEL1, FALSE);
 			tmr_counter_enable(TMR2, FALSE);
 			stop_pwm_hw((motor_all_state_t *)&m_motor_1);
 		}
