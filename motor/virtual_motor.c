@@ -25,6 +25,7 @@
 #include "stdio.h"
 #include "commands.h"
 #include "encoder/encoder.h"
+#include "at32f435_437_adc.h"
 
 typedef struct{
 	//constant variables
@@ -180,18 +181,9 @@ static void connect_virtual_motor(float ml , float J, float Vbus){
 	if(virtual_motor.connected == false){
 		//first we send 0.0 current command to make system stop PWM outputs
 		mcpwm_foc_set_current(0.0);
-		//first we disconnect the ADC triggering from TIM8_CC1
-		ADC_InitTypeDef ADC_InitStructure;
-
-		ADC_InitStructure.ADC_Resolution = ADC_Resolution_12b;
-		ADC_InitStructure.ADC_ScanConvMode = ENABLE;
-		ADC_InitStructure.ADC_ContinuousConvMode = DISABLE;
-		ADC_InitStructure.ADC_ExternalTrigConvEdge = ADC_ExternalTrigConvEdge_None;
-		ADC_InitStructure.ADC_ExternalTrigConv = 0;
-		ADC_InitStructure.ADC_DataAlign = ADC_DataAlign_Right;
-		ADC_InitStructure.ADC_NbrOfConversion = HW_ADC_NBR_CONV;
-
-		ADC_Init(ADC1, &ADC_InitStructure);
+		/* Stop physical sampling while the virtual motor owns ADC_Value. */
+		adc_ordinary_conversion_trigger_set(ADC1,
+			ADC_ORDINARY_TRIG_TMR2CH2, ADC_ORDINARY_TRIG_EDGE_NONE);
 
 		//save current offsets
 		mcpwm_foc_get_current_offsets(&m_curr0_offset_backup,
@@ -260,18 +252,9 @@ static void disconnect_virtual_motor( void ){
 		mcpwm_foc_set_current_offsets(m_curr0_offset_backup, m_curr1_offset_backup,
 															m_curr2_offset_backup);
 
-		//then we reconnect the ADC triggering to TIM8_CC1
-		ADC_InitTypeDef ADC_InitStructure;
-
-		ADC_InitStructure.ADC_Resolution = ADC_Resolution_12b;
-		ADC_InitStructure.ADC_ScanConvMode = ENABLE;
-		ADC_InitStructure.ADC_ContinuousConvMode = DISABLE;
-		ADC_InitStructure.ADC_ExternalTrigConvEdge = ADC_ExternalTrigConvEdge_Falling;
-		ADC_InitStructure.ADC_ExternalTrigConv = ADC_ExternalTrigConv_T8_CC1;
-		ADC_InitStructure.ADC_DataAlign = ADC_DataAlign_Right;
-		ADC_InitStructure.ADC_NbrOfConversion = HW_ADC_NBR_CONV;
-
-		ADC_Init(ADC1, &ADC_InitStructure);
+		/* Restore the AT32 FOC sampling trigger. */
+		adc_ordinary_conversion_trigger_set(ADC1,
+			ADC_ORDINARY_TRIG_TMR2CH2, ADC_ORDINARY_TRIG_EDGE_FALLING);
 
 		if (m_conf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
 			encoder_deinit();

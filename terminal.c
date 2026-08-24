@@ -38,6 +38,7 @@
 #include "mempools.h"
 #include "crc.h"
 #include "firmware_metadata.h"
+#include "at32f435_437_tmr.h"
 
 #include <string.h>
 #include <ctype.h>
@@ -186,21 +187,21 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 		}
 	} else if (strcmp(argv[0], "tim") == 0) {
 		chSysLock();
-		volatile int t1_cnt = TIM1->CNT;
-		volatile int t8_cnt = TIM8->CNT;
-		volatile int t1_cnt2 = TIM1->CNT;
-		volatile int t2_cnt = TIM2->CNT;
-		volatile int dir1 = !!(TIM1->CR1 & (1 << 4));
-		volatile int dir8 = !!(TIM8->CR1 & (1 << 4));
+		volatile int t1_cnt = TMR1->cval;
+		volatile int t8_cnt = TMR8->cval;
+		volatile int t1_cnt2 = TMR1->cval;
+		volatile int t2_cnt = TMR2->cval;
+		volatile int dir1 = TMR1->ctrl1_bit.cnt_dir & 1U;
+		volatile int dir8 = TMR8->ctrl1_bit.cnt_dir & 1U;
 		chSysUnlock();
 
-		int duty1 = TIM1->CCR1;
-		int duty2 = TIM1->CCR2;
-		int duty3 = TIM1->CCR3;
-		int top = TIM1->ARR;
-		int voltage_samp = TIM8->CCR1;
-		int current1_samp = TIM1->CCR4;
-		int current2_samp = TIM8->CCR2;
+		int duty1 = TMR1->c1dt;
+		int duty2 = TMR1->c2dt;
+		int duty3 = TMR1->c3dt;
+		int top = TMR1->pr;
+		int voltage_samp = TMR8->c1dt;
+		int current1_samp = TMR1->c4dt;
+		int current2_samp = TMR8->c2dt;
 
 		commands_printf("Tim1 CNT: %i", t1_cnt);
 		commands_printf("Tim8 CNT: %i", t8_cnt);
@@ -598,9 +599,9 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 		commands_printf("Hardware: %s", HW_NAME);
 #endif
 		commands_printf("UUID: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
-				STM32_UUID_8[0], STM32_UUID_8[1], STM32_UUID_8[2], STM32_UUID_8[3],
-				STM32_UUID_8[4], STM32_UUID_8[5], STM32_UUID_8[6], STM32_UUID_8[7],
-				STM32_UUID_8[8], STM32_UUID_8[9], STM32_UUID_8[10], STM32_UUID_8[11]);
+				HW_UUID_8[0], HW_UUID_8[1], HW_UUID_8[2], HW_UUID_8[3],
+				HW_UUID_8[4], HW_UUID_8[5], HW_UUID_8[6], HW_UUID_8[7],
+				HW_UUID_8[8], HW_UUID_8[9], HW_UUID_8[10], HW_UUID_8[11]);
 		commands_printf("Permanent NRF found: %s", conf_general_permanent_nrf_found ? "Yes" : "No");
 #ifdef HW_HAS_PHASE_SHUNTS
 		commands_printf("Phase Shunts: Yes");

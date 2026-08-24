@@ -23,7 +23,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "mc_interface.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_flash.h"
 #include "pwm_servo.h"
 #include "buffer.h"
 #include "terminal.h"
@@ -238,7 +238,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		strcpy((char*)(send_buffer + ind), HW_NAME);
 		ind += strlen(HW_NAME) + 1;
 
-		memcpy(send_buffer + ind, STM32_UUID_8, 12);
+		memcpy(send_buffer + ind, HW_UUID_8, 12);
 		ind += 12;
 
 		// Add 1 to the UUID for the second motor, so that configuration backup and
@@ -326,7 +326,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		ind = 0;
 		uint8_t send_buffer[50];
 		send_buffer[ind++] = COMM_ERASE_NEW_APP;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
+		send_buffer[ind++] = flash_res == FLASH_HELPER_OK ? 1 : 0;
 		reply_func(send_buffer, ind);
 	} break;
 
@@ -376,7 +376,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		ind = 0;
 		uint8_t send_buffer[50];
 		send_buffer[ind++] = COMM_WRITE_NEW_APP_DATA;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
+		send_buffer[ind++] = flash_res == FLASH_HELPER_OK ? 1 : 0;
 		buffer_append_uint32(send_buffer, new_app_offset, &ind);
 		reply_func(send_buffer, ind);
 	} break;
@@ -1175,7 +1175,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		ind = 0;
 		uint8_t send_buffer[50];
 		send_buffer[ind++] = COMM_ERASE_BOOTLOADER;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
+		send_buffer[ind++] = flash_res == FLASH_HELPER_OK ? 1 : 0;
 		reply_func(send_buffer, ind);
 	} break;
 
@@ -1417,7 +1417,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		int32_t ind = 0;
 		uint8_t send_buffer[50];
 		send_buffer[ind++] = packet_id;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
+		send_buffer[ind++] = flash_res == FLASH_HELPER_OK ? 1 : 0;
 		reply_func(send_buffer, ind);
 	} break;
 
@@ -1437,7 +1437,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		ind = 0;
 		uint8_t send_buffer[50];
 		send_buffer[ind++] = packet_id;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
+		send_buffer[ind++] = flash_res == FLASH_HELPER_OK ? 1 : 0;
 		buffer_append_uint32(send_buffer, qmlui_offset, &ind);
 		reply_func(send_buffer, ind);
 	} break;

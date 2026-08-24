@@ -22,7 +22,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "hw.h"
 #include "mc_interface.h"
 #include "utils_math.h"
@@ -31,7 +31,7 @@
 #include <math.h>
 
 bool enc_abi_init(ABI_config_t *cfg) {
-	EXTI_InitTypeDef EXTI_InitStructure;
+	exint_init_type exint_init_struct;
 
 	memset(&cfg->state, 0, sizeof(ABI_state));
 
@@ -42,30 +42,33 @@ bool enc_abi_init(ABI_config_t *cfg) {
 	// Enable timer clock
 	HW_ENC_TIM_CLK_EN();
 
-	// Enable SYSCFG clock
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+	// Enable SCFG clock
+	crm_periph_clock_enable(CRM_SCFG_PERIPH_CLOCK, TRUE);
 
-	TIM_EncoderInterfaceConfig(cfg->timer,
-			TIM_EncoderMode_TI12, TIM_ICPolarity_Rising, TIM_ICPolarity_Rising);
-	TIM_SetAutoreload(cfg->timer, cfg->counts - 1);
+	tmr_encoder_mode_config(cfg->timer, TMR_ENCODER_MODE_C,
+			TMR_INPUT_RISING_EDGE, TMR_INPUT_RISING_EDGE);
+	tmr_period_value_set(cfg->timer, cfg->counts - 1U);
 
 	// Filter
-	cfg->timer->CCMR1 |= 6 << 12 | 6 << 4;
-	cfg->timer->CCMR2 |= 6 << 4;
+	tmr_input_channel_filter_set(cfg->timer, TMR_SELECT_CHANNEL_1, 6U);
+	tmr_input_channel_filter_set(cfg->timer, TMR_SELECT_CHANNEL_2, 6U);
+	tmr_input_channel_filter_set(cfg->timer, TMR_SELECT_CHANNEL_3, 6U);
 
-	TIM_Cmd(cfg->timer, ENABLE);
+	tmr_counter_enable(cfg->timer, TRUE);
 
 	// Interrupt on index pulse
 
 	// Connect EXTI Line to pin
-	SYSCFG_EXTILineConfig(cfg->exti_portsrc, cfg->exti_pinsrc);
+	scfg_exint_line_config((scfg_port_source_type)cfg->exti_portsrc,
+			(scfg_pins_source_type)cfg->exti_pinsrc);
 
 	// Configure EXTI Line
-	EXTI_InitStructure.EXTI_Line = cfg->exti_line;
-	EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-	EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-	EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-	EXTI_Init(&EXTI_InitStructure);
+	exint_default_para_init(&exint_init_struct);
+	exint_init_struct.line_select = cfg->exti_line;
+	exint_init_struct.line_mode = EXINT_LINE_INTERRUPT;
+	exint_init_struct.line_polarity = EXINT_TRIGGER_RISING_EDGE;
+	exint_init_struct.line_enable = TRUE;
+	exint_init(&exint_init_struct);
 
 	// Enable and set EXTI Line Interrupt to the highest priority
 	nvicEnableVector(cfg->exti_ch, 0);
@@ -75,14 +78,14 @@ bool enc_abi_init(ABI_config_t *cfg) {
 
 void enc_abi_deinit(ABI_config_t *cfg) {
 	nvicDisableVector(cfg->exti_ch);
-	TIM_DeInit(cfg->timer);
+	tmr_reset(cfg->timer);
 	palSetPadMode(cfg->A_gpio, cfg->A_pin, PAL_MODE_INPUT_PULLUP);
 	palSetPadMode(cfg->B_gpio, cfg->B_pin, PAL_MODE_INPUT_PULLUP);
 	palSetPadMode(cfg->I_gpio, cfg->I_pin, PAL_MODE_INPUT_PULLUP);
 }
 
 float enc_abi_read_deg(ABI_config_t *cfg) {
-	return ((float)cfg->timer->CNT * 360.0) / (float)cfg->counts;
+	return ((float)cfg->timer->cval * 360.0) / (float)cfg->counts;
 }
 
 void enc_abi_pin_isr(ABI_config_t *cfg) {
@@ -93,13 +96,13 @@ void enc_abi_pin_isr(ABI_config_t *cfg) {
 	__NOP();
 	__NOP();
 	if (palReadPad(cfg->I_gpio, cfg->I_pin)) {
-		const unsigned int cnt = cfg->timer->CNT;
+		const unsigned int cnt = cfg->timer->cval;
 		const unsigned int lim = cfg->counts / 20;
 
 		if (cfg->state.index_found) {
 			// Some plausibility filtering.
 			if (cnt > (cfg->counts - lim) || cnt < lim) {
-				cfg->timer->CNT = 0;
+				cfg->timer->cval = 0U;
 				cfg->state.bad_pulses = 0;
 			} else {
 				cfg->state.bad_pulses++;
@@ -109,7 +112,7 @@ void enc_abi_pin_isr(ABI_config_t *cfg) {
 				}
 			}
 		} else {
-			cfg->timer->CNT = 0;
+			cfg->timer->cval = 0U;
 			cfg->state.index_found = true;
 			cfg->state.bad_pulses = 0;
 		}

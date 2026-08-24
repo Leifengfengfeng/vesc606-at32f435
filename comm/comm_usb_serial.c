@@ -1,341 +1,365 @@
-// NOTE: this file is created from the USB_CDC testhal example
+/*
+	Copyright 2016 Benjamin Vedder
+
+	AT32F435 port of the existing VESC USB serial transport.
+
+	The original STM32/ChibiOS USB descriptors and USBDriver calls have been
+	replaced inside this module with the Artery Firmware Library V2.2.6
+	OTGFS1 CDC device stack. The SDU1 stream contract used by comm_usb.c is
+	preserved, so packet framing and command dispatch stay in the VESC modules.
+*/
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
 
-/*
- * Endpoints to be used for USBD2.
- */
-#define USBD2_DATA_REQUEST_EP           1
-#define USBD2_DATA_AVAILABLE_EP         1
-#define USBD2_INTERRUPT_REQUEST_EP      2
+#include "comm_usb_serial.h"
+#include "timer.h"
 
-/*
- * Serial over USB Driver structure.
- */
-SerialUSBDriver SDU1;
+#include "at32f435_437_crm.h"
+#include "cdc_class.h"
+#include "cdc_desc.h"
+#include "usb_core.h"
+#include "usbd_int.h"
 
-/*
- * USB Device Descriptor.
- */
-static const uint8_t vcom_device_descriptor_data[18] = {
-		USB_DESC_DEVICE       (0x0110,        /* bcdUSB (1.1).     */
-				0x02,          /* bDeviceClass (CDC).              */
-				0x00,          /* bDeviceSubClass.                 */
-				0x00,          /* bDeviceProtocol.                 */
-				0x40,          /* bMaxPacketSize.                  */
-				0x0483,        /* idVendor (ST).                   */
-				0x5740,        /* idProduct.                       */
-				0x0200,        /* bcdDevice.                       */
-				1,             /* iManufacturer.                   */
-				2,             /* iProduct.                        */
-				3,             /* iSerialNumber.                   */
-				1)             /* bNumConfigurations.              */
+#include <string.h>
+
+#define USB_PIN_MODE (PAL_AT32_MODE_MUX | PAL_AT32_OTYPE_PUSHPULL | \
+	PAL_AT32_DRIVE_STRONGER | PAL_AT32_PULL_NONE | PAL_AT32_MUX(10U))
+
+#define USB_STATUS_CLOCK_SOURCE    (1U << 0U)
+#define USB_STATUS_PERIPHERAL      (1U << 1U)
+#define USB_STATUS_GPIO            (1U << 2U)
+#define USB_STATUS_CORE            (1U << 3U)
+#define USB_STATUS_GLOBAL_IRQ      (1U << 4U)
+#define USB_STATUS_IRQ_MASK        (1U << 5U)
+#define USB_STATUS_NVIC            (1U << 6U)
+#define USB_STATUS_STREAM          (1U << 7U)
+
+static size_t usb_stream_write(void *instance, const uint8_t *data, size_t len);
+static size_t usb_stream_read(void *instance, uint8_t *data, size_t len);
+static msg_t usb_stream_put(void *instance, uint8_t byte);
+static msg_t usb_stream_get(void *instance);
+static msg_t usb_stream_put_timeout(void *instance, uint8_t byte,
+	systime_t timeout);
+static msg_t usb_stream_get_timeout(void *instance, systime_t timeout);
+static size_t usb_stream_write_timeout(void *instance, const uint8_t *data,
+	size_t len, systime_t timeout);
+static size_t usb_stream_read_timeout(void *instance, uint8_t *data,
+	size_t len, systime_t timeout);
+
+static const struct BaseChannelVMT usb_stream_vmt = {
+	usb_stream_write,
+	usb_stream_read,
+	usb_stream_put,
+	usb_stream_get,
+	usb_stream_put_timeout,
+	usb_stream_get_timeout,
+	usb_stream_write_timeout,
+	usb_stream_read_timeout
 };
 
-/*
- * Device Descriptor wrapper.
- */
-static const USBDescriptor vcom_device_descriptor = {
-		sizeof vcom_device_descriptor_data,
-		vcom_device_descriptor_data
+AT32SerialUSBDriver SDU1 = {
+	&usb_stream_vmt
 };
 
-/* Configuration Descriptor tree for a CDC.*/
-static const uint8_t vcom_configuration_descriptor_data[67] = {
-		/* Configuration Descriptor.*/
-		USB_DESC_CONFIGURATION(67,            /* wTotalLength.                    */
-				0x02,          /* bNumInterfaces.                  */
-				0x01,          /* bConfigurationValue.             */
-				0,             /* iConfiguration.                  */
-				0xC0,          /* bmAttributes (self powered).     */
-				50),           /* bMaxPower (100mA).               */
-				/* Interface Descriptor.*/
-				USB_DESC_INTERFACE    (0x00,          /* bInterfaceNumber.                */
-						0x00,          /* bAlternateSetting.               */
-						0x01,          /* bNumEndpoints.                   */
-						0x02,          /* bInterfaceClass (Communications
-                                           Interface Class, CDC section
-                                           4.2).                            */
-						0x02,          /* bInterfaceSubClass (Abstract
-                                         Control Model, CDC section 4.3).   */
-						0x01,          /* bInterfaceProtocol (AT commands,
-                                           CDC section 4.4).                */
-						0),            /* iInterface.                      */
-						/* Header Functional Descriptor (CDC section 5.2.3).*/
-						USB_DESC_BYTE         (5),            /* bLength.                         */
-						USB_DESC_BYTE         (0x24),         /* bDescriptorType (CS_INTERFACE).  */
-						USB_DESC_BYTE         (0x00),         /* bDescriptorSubtype (Header
-                                           Functional Descriptor.           */
-						USB_DESC_BCD          (0x0110),       /* bcdCDC.                          */
-						/* Call Management Functional Descriptor. */
-						USB_DESC_BYTE         (5),            /* bFunctionLength.                 */
-						USB_DESC_BYTE         (0x24),         /* bDescriptorType (CS_INTERFACE).  */
-						USB_DESC_BYTE         (0x01),         /* bDescriptorSubtype (Call Management
-                                           Functional Descriptor).          */
-						USB_DESC_BYTE         (0x00),         /* bmCapabilities (D0+D1).          */
-						USB_DESC_BYTE         (0x01),         /* bDataInterface.                  */
-						/* ACM Functional Descriptor.*/
-						USB_DESC_BYTE         (4),            /* bFunctionLength.                 */
-						USB_DESC_BYTE         (0x24),         /* bDescriptorType (CS_INTERFACE).  */
-						USB_DESC_BYTE         (0x02),         /* bDescriptorSubtype (Abstract
-                                           Control Management Descriptor).  */
-						USB_DESC_BYTE         (0x02),         /* bmCapabilities.                  */
-						/* Union Functional Descriptor.*/
-						USB_DESC_BYTE         (5),            /* bFunctionLength.                 */
-						USB_DESC_BYTE         (0x24),         /* bDescriptorType (CS_INTERFACE).  */
-						USB_DESC_BYTE         (0x06),         /* bDescriptorSubtype (Union
-                                           Functional Descriptor).          */
-						USB_DESC_BYTE         (0x00),         /* bMasterInterface (Communication
-                                           Class Interface).                */
-						USB_DESC_BYTE         (0x01),         /* bSlaveInterface0 (Data Class
-                                           Interface).                      */
-						/* Endpoint 2 Descriptor.*/
-						USB_DESC_ENDPOINT     (USBD2_INTERRUPT_REQUEST_EP|0x80,
-								0x03,          /* bmAttributes (Interrupt).        */
-								0x0008,        /* wMaxPacketSize.                  */
-								0xFF),         /* bInterval.                       */
-								/* Interface Descriptor.*/
-								USB_DESC_INTERFACE    (0x01,          /* bInterfaceNumber.                */
-										0x00,          /* bAlternateSetting.               */
-										0x02,          /* bNumEndpoints.                   */
-										0x0A,          /* bInterfaceClass (Data Class
-                                           Interface, CDC section 4.5).     */
-										0x00,          /* bInterfaceSubClass (CDC section
-                                           4.6).                            */
-										0x00,          /* bInterfaceProtocol (CDC section
-                                           4.7).                            */
-										0x00),         /* iInterface.                      */
-										/* Endpoint 3 Descriptor.*/
-										USB_DESC_ENDPOINT     (USBD2_DATA_AVAILABLE_EP,       /* bEndpointAddress.*/
-												0x02,          /* bmAttributes (Bulk).             */
-												0x0040,        /* wMaxPacketSize.                  */
-												0x00),         /* bInterval.                       */
-												/* Endpoint 1 Descriptor.*/
-												USB_DESC_ENDPOINT     (USBD2_DATA_REQUEST_EP|0x80,    /* bEndpointAddress.*/
-														0x02,          /* bmAttributes (Bulk).             */
-														0x0040,        /* wMaxPacketSize.                  */
-														0x00)          /* bInterval.                       */
-};
+static otg_core_type usb_core_state;
+static uint8_t usb_rx_packet[USBD_CDC_OUT_MAXPACKET_SIZE];
+static uint8_t usb_tx_packet[USBD_CDC_IN_MAXPACKET_SIZE];
+static uint16_t usb_rx_packet_pos;
+static uint16_t usb_rx_packet_len;
+static uint32_t previous_connection_state = USB_CONN_STATE_DEFAULT;
+static bool usb_stream_initialized;
 
-/*
- * Configuration Descriptor wrapper.
- */
-static const USBDescriptor vcom_configuration_descriptor = {
-		sizeof vcom_configuration_descriptor_data,
-		vcom_configuration_descriptor_data
-};
+volatile uint32_t at32_usb_irq_count;
+volatile uint32_t at32_usb_connection_state;
+volatile uint32_t at32_usb_configured_count;
+volatile uint32_t at32_usb_rx_bytes;
+volatile uint32_t at32_usb_tx_bytes;
+volatile uint32_t at32_usb_rx_packets;
+volatile uint32_t at32_usb_tx_packets;
+volatile uint32_t at32_usb_tx_busy_count;
+volatile uint32_t at32_usb_stream_timeouts;
+volatile uint32_t at32_usb_hardware_status;
+volatile uint32_t at32_usb_init_ok;
 
-/*
- * U.S. English language identifier.
- */
-static const uint8_t vcom_string0[] = {
-		USB_DESC_BYTE(4),                     /* bLength.                         */
-		USB_DESC_BYTE(USB_DESCRIPTOR_STRING), /* bDescriptorType.                 */
-		USB_DESC_WORD(0x0409)                 /* wLANGID (U.S. English).          */
-};
+static bool pin_is_usb_mux(uint32_t pin) {
+	uint32_t mode = (GPIOA->cfgr >> (pin * 2U)) & 3U;
+	uint32_t mux = (GPIOA->muxh >> ((pin - 8U) * 4U)) & 15U;
 
-/*
- * Vendor string.
- */
-static const uint8_t vcom_string1[] = {
-		USB_DESC_BYTE(38),                    /* bLength.                         */
-		USB_DESC_BYTE(USB_DESCRIPTOR_STRING), /* bDescriptorType.                 */
-		'S', 0, 'T', 0, 'M', 0, 'i', 0, 'c', 0, 'r', 0, 'o', 0, 'e', 0,
-		'l', 0, 'e', 0, 'c', 0, 't', 0, 'r', 0, 'o', 0, 'n', 0, 'i', 0,
-		'c', 0, 's', 0
-};
-
-/*
- * Device Description string.
- */
-static const uint8_t vcom_string2[] = {
-		USB_DESC_BYTE(56),                    /* bLength.                         */
-		USB_DESC_BYTE(USB_DESCRIPTOR_STRING), /* bDescriptorType.                 */
-		'C', 0, 'h', 0, 'i', 0, 'b', 0, 'i', 0, 'O', 0, 'S', 0, '/', 0,
-		'R', 0, 'T', 0, ' ', 0, 'V', 0, 'i', 0, 'r', 0, 't', 0, 'u', 0,
-		'a', 0, 'l', 0, ' ', 0, 'C', 0, 'O', 0, 'M', 0, ' ', 0, 'P', 0,
-		'o', 0, 'r', 0, 't', 0
-};
-
-/*
- * Serial Number string.
- */
-static const uint8_t vcom_string3[] = {
-		USB_DESC_BYTE(8),                     /* bLength.                         */
-		USB_DESC_BYTE(USB_DESCRIPTOR_STRING), /* bDescriptorType.                 */
-		'0' + CH_KERNEL_MAJOR, 0,
-		'0' + CH_KERNEL_MINOR, 0,
-		'0' + CH_KERNEL_PATCH, 0
-};
-
-/*
- * Strings wrappers array.
- */
-static const USBDescriptor vcom_strings[] = {
-		{sizeof vcom_string0, vcom_string0},
-		{sizeof vcom_string1, vcom_string1},
-		{sizeof vcom_string2, vcom_string2},
-		{sizeof vcom_string3, vcom_string3}
-};
-
-/*
- * Handles the GET_DESCRIPTOR callback. All required descriptors must be
- * handled here.
- */
-static const USBDescriptor *get_descriptor(USBDriver *usbp,
-		uint8_t dtype,
-		uint8_t dindex,
-		uint16_t lang) {
-
-	(void)usbp;
-	(void)lang;
-	switch (dtype) {
-	case USB_DESCRIPTOR_DEVICE:
-		return &vcom_device_descriptor;
-	case USB_DESCRIPTOR_CONFIGURATION:
-		return &vcom_configuration_descriptor;
-	case USB_DESCRIPTOR_STRING:
-		if (dindex < 4)
-			return &vcom_strings[dindex];
-	}
-	return NULL;
+	return (mode == GPIO_MODE_MUX) && (mux == GPIO_MUX_10);
 }
 
-/**
- * @brief   IN EP1 state.
- */
-static USBInEndpointState ep1instate;
+static void update_connection_state(void) {
+	uint32_t state = (uint32_t)usbd_connect_state_get(&usb_core_state.dev);
 
-/**
- * @brief   OUT EP1 state.
- */
-static USBOutEndpointState ep1outstate;
-
-/**
- * @brief   EP1 initialization structure (both IN and OUT).
- */
-static const USBEndpointConfig ep1config = {
-		USB_EP_MODE_TYPE_BULK,
-		NULL,
-		sduDataTransmitted,
-		sduDataReceived,
-		0x0040,
-		0x0040,
-		&ep1instate,
-		&ep1outstate,
-		2,
-		NULL
-};
-
-/**
- * @brief   IN EP2 state.
- */
-static USBInEndpointState ep2instate;
-
-/**
- * @brief   EP2 initialization structure (IN only).
- */
-static const USBEndpointConfig ep2config = {
-		USB_EP_MODE_TYPE_INTR,
-		NULL,
-		sduInterruptTransmitted,
-		NULL,
-		0x0010,
-		0x0000,
-		&ep2instate,
-		NULL,
-		1,
-		NULL
-};
-
-static volatile int configured_cnt = 0;
-
-/*
- * Handles the USB driver global events.
- */
-static void usb_event(USBDriver *usbp, usbevent_t event) {
-	switch (event) {
-	case USB_EVENT_RESET:
-		return;
-	case USB_EVENT_ADDRESS:
-		return;
-	case USB_EVENT_CONFIGURED:
-		chSysLockFromISR();
-
-		/* Enables the endpoints specified into the configuration.
-       Note, this callback is invoked from an ISR so I-Class functions
-       must be used.*/
-		usbInitEndpointI(usbp, USBD2_DATA_REQUEST_EP, &ep1config);
-		usbInitEndpointI(usbp, USBD2_INTERRUPT_REQUEST_EP, &ep2config);
-
-		/* Resetting the state of the CDC subsystem.*/
-		sduConfigureHookI(&SDU1);
-
-		chSysUnlockFromISR();
-		configured_cnt++;
-		return;
-	case USB_EVENT_SUSPEND:
-		return;
-	case USB_EVENT_WAKEUP:
-		return;
-	case USB_EVENT_STALLED:
-		return;
+	at32_usb_connection_state = state;
+	if ((state == USB_CONN_STATE_CONFIGURED) &&
+		(previous_connection_state != USB_CONN_STATE_CONFIGURED)) {
+		at32_usb_configured_count++;
 	}
-	return;
+	previous_connection_state = state;
 }
 
-/*
- * USB driver configuration.
- */
-static const USBConfig usbcfg = {
-		usb_event,
-		get_descriptor,
-		sduRequestsHook,
-		NULL
-};
+static bool timeout_expired(systime_t start, systime_t timeout) {
+	return (timeout != TIME_INFINITE) &&
+		(chVTTimeElapsedSinceX(start) >= timeout);
+}
 
-/*
- * Serial over USB driver configuration.
- */
-const SerialUSBConfig serusbcfg = {
-		&USBD1,
-		USBD2_DATA_REQUEST_EP,
-		USBD2_DATA_AVAILABLE_EP,
-		USBD2_INTERRUPT_REQUEST_EP
-};
+static bool wait_one_tick(systime_t start, systime_t timeout) {
+	if ((timeout == TIME_IMMEDIATE) || timeout_expired(start, timeout)) {
+		return false;
+	}
+	chThdSleep(1U);
+	return true;
+}
 
-void comm_usb_serial_init(void) {
-	palSetPadMode(GPIOA, 11,
-			PAL_MODE_ALTERNATE(GPIO_AF_OTG_FS) |
-			PAL_STM32_OTYPE_PUSHPULL |
-			PAL_STM32_OSPEED_MID1);
-	palSetPadMode(GPIOA, 12,
-			PAL_MODE_ALTERNATE(GPIO_AF_OTG_FS) |
-			PAL_STM32_OTYPE_PUSHPULL |
-			PAL_STM32_OSPEED_MID1);
+static cdc_struct_type *cdc_state(void) {
+	return (cdc_struct_type *)usb_core_state.dev.class_handler->pdata;
+}
 
-	sduObjectInit(&SDU1);
-	sduStart(&SDU1, &serusbcfg);
+static size_t usb_stream_read_timeout(void *instance, uint8_t *data,
+		size_t len, systime_t timeout) {
+	systime_t start = chVTGetSystemTimeX();
+	size_t read = 0U;
+
+	(void)instance;
+	if ((data == NULL) || (len == 0U) || !usb_stream_initialized) {
+		return 0U;
+	}
+
+	while (read < len) {
+		update_connection_state();
+
+		if (usb_rx_packet_pos < usb_rx_packet_len) {
+			data[read++] = usb_rx_packet[usb_rx_packet_pos++];
+			continue;
+		}
+
+		usb_rx_packet_pos = 0U;
+		usb_rx_packet_len = 0U;
+		if (at32_usb_connection_state == USB_CONN_STATE_CONFIGURED) {
+			usb_rx_packet_len = usb_vcp_get_rxdata(&usb_core_state.dev,
+				usb_rx_packet);
+			if (usb_rx_packet_len > 0U) {
+				at32_usb_rx_bytes += usb_rx_packet_len;
+				at32_usb_rx_packets++;
+				continue;
+			}
+		}
+
+		if (!wait_one_tick(start, timeout)) {
+			break;
+		}
+	}
+
+	return read;
+}
+
+static size_t usb_stream_write_timeout(void *instance, const uint8_t *data,
+		size_t len, systime_t timeout) {
+	systime_t start = chVTGetSystemTimeX();
+	size_t written = 0U;
+	cdc_struct_type *cdc;
+
+	(void)instance;
+	if ((data == NULL) || (len == 0U) || !usb_stream_initialized) {
+		return 0U;
+	}
+
+	update_connection_state();
+	if (at32_usb_connection_state != USB_CONN_STATE_CONFIGURED) {
+		return 0U;
+	}
 
 	/*
-	 * Activates the USB driver and then the USB bus pull-up on D+.
-	 * Note, a delay is inserted in order to not have to disconnect the cable
-	 * after a reset.
+	 * An immediate write cannot safely split a VESC frame: the middleware
+	 * owns one 64-byte IN buffer until its completion IRQ. Drop the complete
+	 * frame instead of placing a truncated frame on the wire.
 	 */
-	usbDisconnectBus(serusbcfg.usbp);
-	chThdSleepMilliseconds(1500);
-	usbStart(serusbcfg.usbp, &usbcfg);
-	usbConnectBus(serusbcfg.usbp);
+	if ((timeout == TIME_IMMEDIATE) &&
+		(len > USBD_CDC_IN_MAXPACKET_SIZE)) {
+		at32_usb_stream_timeouts++;
+		return 0U;
+	}
+
+	cdc = cdc_state();
+	while (written < len) {
+		size_t chunk = len - written;
+		if (chunk > USBD_CDC_IN_MAXPACKET_SIZE) {
+			chunk = USBD_CDC_IN_MAXPACKET_SIZE;
+		}
+
+		while (cdc->g_tx_completed == 0U) {
+			at32_usb_tx_busy_count++;
+			if (!wait_one_tick(start, timeout)) {
+				at32_usb_stream_timeouts++;
+				return written;
+			}
+		}
+
+		memcpy(usb_tx_packet, data + written, chunk);
+		if (usb_vcp_send_data(&usb_core_state.dev, usb_tx_packet,
+				(uint16_t)chunk) != SUCCESS) {
+			at32_usb_tx_busy_count++;
+			if (!wait_one_tick(start, timeout)) {
+				at32_usb_stream_timeouts++;
+				return written;
+			}
+			continue;
+		}
+
+		written += chunk;
+		at32_usb_tx_bytes += chunk;
+		at32_usb_tx_packets++;
+
+		/*
+		 * For TIME_IMMEDIATE the single packet is now owned by USB. The next
+		 * call observes g_tx_completed before touching usb_tx_packet.
+		 */
+		if (timeout == TIME_IMMEDIATE) {
+			return written;
+		}
+
+		while (cdc->g_tx_completed == 0U) {
+			if (!wait_one_tick(start, timeout)) {
+				at32_usb_stream_timeouts++;
+				return written;
+			}
+		}
+	}
+
+	return written;
+}
+
+static size_t usb_stream_write(void *instance, const uint8_t *data,
+		size_t len) {
+	return usb_stream_write_timeout(instance, data, len, TIME_INFINITE);
+}
+
+static size_t usb_stream_read(void *instance, uint8_t *data, size_t len) {
+	return usb_stream_read_timeout(instance, data, len, TIME_INFINITE);
+}
+
+static msg_t usb_stream_put(void *instance, uint8_t byte) {
+	return usb_stream_put_timeout(instance, byte, TIME_INFINITE);
+}
+
+static msg_t usb_stream_get(void *instance) {
+	return usb_stream_get_timeout(instance, TIME_INFINITE);
+}
+
+static msg_t usb_stream_put_timeout(void *instance, uint8_t byte,
+		systime_t timeout) {
+	return usb_stream_write_timeout(instance, &byte, 1U, timeout) == 1U ?
+		Q_OK : Q_TIMEOUT;
+}
+
+static msg_t usb_stream_get_timeout(void *instance, systime_t timeout) {
+	uint8_t byte;
+	return usb_stream_read_timeout(instance, &byte, 1U, timeout) == 1U ?
+		(msg_t)byte : Q_TIMEOUT;
+}
+
+void comm_usb_serial_init(void) {
+	const uint32_t required_interrupts = USB_OTG_RXFLVL_INT |
+		USB_OTG_USBRST_INT | USB_OTG_ENUMDONE_INT |
+		USB_OTG_IEPT_INT | USB_OTG_OEPT_INT;
+
+	at32_usb_init_ok = 0U;
+	at32_usb_hardware_status = 0U;
+	usb_stream_initialized = false;
+	usb_rx_packet_pos = 0U;
+	usb_rx_packet_len = 0U;
+	previous_connection_state = USB_CONN_STATE_DEFAULT;
+
+	crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_PLL);
+	crm_usb_clock_div_set(CRM_USB_DIV_6);
+
+	palSetPadMode(GPIOA, 11U, USB_PIN_MODE);
+	palSetPadMode(GPIOA, 12U, USB_PIN_MODE);
+
+	crm_periph_clock_enable(CRM_OTGFS1_PERIPH_CLOCK, TRUE);
+	crm_periph_reset(CRM_OTGFS1_PERIPH_RESET, TRUE);
+	crm_periph_reset(CRM_OTGFS1_PERIPH_RESET, FALSE);
+
+	nvicDisableVector(OTGFS1_IRQn);
+	if (usbd_init(&usb_core_state, USB_FULL_SPEED_CORE_ID, USB_ID,
+			&cdc_class_handler, &cdc_desc_handler) != USB_OK) {
+		return;
+	}
+	nvicEnableVector(OTGFS1_IRQn, AT32_USB_OTGFS1_IRQ_PRIORITY);
+	usb_stream_initialized = true;
+	at32_usb_init_ok = 1U;
+
+	if ((CRM->misc1_bit.hick_to_usb == 0U) &&
+		(CRM->misc2_bit.usbdiv == CRM_USB_DIV_6)) {
+		at32_usb_hardware_status |= USB_STATUS_CLOCK_SOURCE;
+	}
+	if (CRM->ahben2_bit.otgfs1en != 0U) {
+		at32_usb_hardware_status |= USB_STATUS_PERIPHERAL;
+	}
+	if (pin_is_usb_mux(11U) && pin_is_usb_mux(12U)) {
+		at32_usb_hardware_status |= USB_STATUS_GPIO;
+	}
+	if ((usb_core_state.usb_reg == OTG1_GLOBAL) &&
+		(usb_core_state.dev.usb_reg == OTG1_GLOBAL)) {
+		at32_usb_hardware_status |= USB_STATUS_CORE;
+	}
+	if (OTG1_GLOBAL->gahbcfg_bit.glbintmsk != 0U) {
+		at32_usb_hardware_status |= USB_STATUS_GLOBAL_IRQ;
+	}
+	if ((OTG1_GLOBAL->gintmsk & required_interrupts) ==
+			required_interrupts) {
+		at32_usb_hardware_status |= USB_STATUS_IRQ_MASK;
+	}
+	if (NVIC_GetEnableIRQ(OTGFS1_IRQn) != 0U) {
+		at32_usb_hardware_status |= USB_STATUS_NVIC;
+	}
+	if (usb_stream_initialized) {
+		at32_usb_hardware_status |= USB_STATUS_STREAM;
+	}
+}
+
+void comm_usb_serial_stop(void) {
+	if (usb_stream_initialized) {
+		nvicDisableVector(OTGFS1_IRQn);
+		usbd_disconnect(&usb_core_state.dev);
+		OTG1_GLOBAL->gahbcfg_bit.glbintmsk = 0U;
+		usb_stream_initialized = false;
+	}
+
+	crm_periph_reset(CRM_OTGFS1_PERIPH_RESET, TRUE);
+	crm_periph_clock_enable(CRM_OTGFS1_PERIPH_CLOCK, FALSE);
+	palSetPadMode(GPIOA, 11U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOA, 12U, PAL_MODE_INPUT);
 }
 
 int comm_usb_serial_is_active(void) {
-	return SDU1.config->usbp->state == USB_ACTIVE;
+	if (!usb_stream_initialized) {
+		return 0;
+	}
+	update_connection_state();
+	return at32_usb_connection_state == USB_CONN_STATE_CONFIGURED;
 }
 
-// Every time the USB cable is plugged in a configuration is done. Unfortunately
-// I haven't found a way to detect when the USB cable gets unplugged.
 int comm_usb_serial_configured_cnt(void) {
-	return configured_cnt;
+	if (usb_stream_initialized) {
+		update_connection_state();
+	}
+	return (int)at32_usb_configured_count;
+}
+
+OSAL_IRQ_HANDLER(Vector14C) {
+	OSAL_IRQ_PROLOGUE();
+	at32_usb_irq_count++;
+	usbd_irq_handler(&usb_core_state);
+	OSAL_IRQ_EPILOGUE();
+}
+
+void usb_delay_ms(uint32_t ms) {
+	timer_sleep((float)ms / 1000.0f);
+}
+
+void usb_delay_us(uint32_t us) {
+	timer_sleep((float)us / 1000000.0f);
 }

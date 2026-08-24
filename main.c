@@ -4,24 +4,25 @@
 	This file is part of the VESC firmware.
 
 	The VESC firmware is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
 
-    The VESC firmware is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
+	The VESC firmware is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
 
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+	You should have received a copy of the GNU General Public License
+	along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#pragma GCC optimize ("Os")
+#pragma GCC optimize("Os")
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_crm.h"
+#include "at32f435_437_tmr.h"
 
 #include <stdio.h>
 #include <math.h>
@@ -40,6 +41,8 @@
 #include "packet.h"
 #include "commands.h"
 #include "timeout.h"
+#include "applications/app_rs485_meter.h"
+#include "applications/app_vehicle_fsm.h"
 #include "encoder/encoder.h"
 #include "pwm_servo.h"
 #include "utils_math.h"
@@ -63,7 +66,7 @@
 
 #ifdef CAN_ENABLE
 #include "comm_can.h"
-#define CAN_FRAME_MAX_PL_SIZE	8
+#define CAN_FRAME_MAX_PL_SIZE 8
 #endif
 
 #ifdef USE_LISPBM
@@ -93,14 +96,17 @@ static THD_WORKING_AREA(led_thread_wa, 256);
 static THD_WORKING_AREA(flash_integrity_check_thread_wa, 256);
 static volatile bool m_init_done = false;
 
-static THD_FUNCTION(flash_integrity_check_thread, arg) {
+static THD_FUNCTION(flash_integrity_check_thread, arg)
+{
 	(void)arg;
 
 	chRegSetThreadName("Flash check");
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_CRC, ENABLE);
+	crm_periph_clock_enable(CRM_CRC_PERIPH_CLOCK, TRUE);
 
-	for(;;) {
-		if (flash_helper_verify_flash_memory_chunk() == FAULT_CODE_FLASH_CORRUPTION) {
+	for (;;)
+	{
+		if (flash_helper_verify_flash_memory_chunk() == FAULT_CODE_FLASH_CORRUPTION)
+		{
 			NVIC_SystemReset();
 		}
 
@@ -108,19 +114,24 @@ static THD_FUNCTION(flash_integrity_check_thread, arg) {
 	}
 }
 
-static THD_FUNCTION(led_thread, arg) {
+static THD_FUNCTION(led_thread, arg)
+{
 	(void)arg;
 
 	chRegSetThreadName("Main LED");
 
-	for(;;) {
+	for (;;)
+	{
 		mc_state state1 = mc_interface_get_state();
 		mc_interface_select_motor_thread(2);
 		mc_state state2 = mc_interface_get_state();
 		mc_interface_select_motor_thread(1);
-		if ((state1 == MC_STATE_RUNNING) || (state2 == MC_STATE_RUNNING)) {
+		if ((state1 == MC_STATE_RUNNING) || (state2 == MC_STATE_RUNNING))
+		{
 			ledpwm_set_intensity(LED_GREEN, 1.0);
-		} else {
+		}
+		else
+		{
 			ledpwm_set_intensity(LED_GREEN, 0.2);
 		}
 
@@ -128,8 +139,10 @@ static THD_FUNCTION(led_thread, arg) {
 		mc_interface_select_motor_thread(2);
 		mc_fault_code fault2 = mc_interface_get_fault();
 		mc_interface_select_motor_thread(1);
-		if (fault != FAULT_CODE_NONE || fault2 != FAULT_CODE_NONE) {
-			for (int i = 0;i < (int)fault;i++) {
+		if (fault != FAULT_CODE_NONE || fault2 != FAULT_CODE_NONE)
+		{
+			for (int i = 0; i < (int)fault; i++)
+			{
 				ledpwm_set_intensity(LED_RED, 1.0);
 				chThdSleepMilliseconds(250);
 				ledpwm_set_intensity(LED_RED, 0.0);
@@ -138,7 +151,8 @@ static THD_FUNCTION(led_thread, arg) {
 
 			chThdSleepMilliseconds(500);
 
-			for (int i = 0;i < (int)fault2;i++) {
+			for (int i = 0; i < (int)fault2; i++)
+			{
 				ledpwm_set_intensity(LED_RED, 1.0);
 				chThdSleepMilliseconds(250);
 				ledpwm_set_intensity(LED_RED, 0.0);
@@ -146,7 +160,9 @@ static THD_FUNCTION(led_thread, arg) {
 			}
 
 			chThdSleepMilliseconds(500);
-		} else {
+		}
+		else
+		{
 			ledpwm_set_intensity(LED_RED, 0.0);
 		}
 
@@ -154,19 +170,23 @@ static THD_FUNCTION(led_thread, arg) {
 	}
 }
 
-static THD_FUNCTION(periodic_thread, arg) {
+static THD_FUNCTION(periodic_thread, arg)
+{
 	(void)arg;
 
 	chRegSetThreadName("Main periodic");
 
-	for(;;) {
-		if (mc_interface_get_state() == MC_STATE_DETECTING) {
+	for (;;)
+	{
+		if (mc_interface_get_state() == MC_STATE_DETECTING)
+		{
 			commands_send_rotor_pos(mcpwm_get_detect_pos());
 		}
 
 		disp_pos_mode display_mode = commands_get_disp_pos_mode();
 
-		switch (display_mode) {
+		switch (display_mode)
+		{
 		case DISP_POS_MODE_ENCODER:
 			commands_send_rotor_pos(encoder_read_deg());
 			break;
@@ -183,8 +203,10 @@ static THD_FUNCTION(periodic_thread, arg) {
 			break;
 		}
 
-		if (mc_interface_get_configuration()->motor_type == MOTOR_TYPE_FOC) {
-			switch (display_mode) {
+		if (mc_interface_get_configuration()->motor_type == MOTOR_TYPE_FOC)
+		{
+			switch (display_mode)
+			{
 			case DISP_POS_MODE_OBSERVER:
 				commands_send_rotor_pos(mcpwm_foc_get_phase_observer());
 				break;
@@ -201,7 +223,7 @@ static THD_FUNCTION(periodic_thread, arg) {
 				break;
 			}
 		}
-	 
+
 		HW_TRIM_HSI(); // Compensate HSI for temperature
 
 		chThdSleepMilliseconds(10);
@@ -209,44 +231,52 @@ static THD_FUNCTION(periodic_thread, arg) {
 }
 
 // When assertions enabled halve PWM frequency. The control loop ISR runs 40% slower
-void assert_failed(uint8_t* file, uint32_t line) {
+void assert_failed(uint8_t *file, uint32_t line)
+{
 	commands_printf("Wrong parameters value: file %s on line %d\r\n", file, line);
 	mc_interface_release_motor();
-	while(1) {
+	while (1)
+	{
 		chThdSleepMilliseconds(1);
 	}
 }
 
-bool main_init_done(void) {
+bool main_init_done(void)
+{
 	return m_init_done;
 }
 
-uint32_t main_calc_hw_crc(void) {
+uint32_t main_calc_hw_crc(void)
+{
 	uint32_t crc = 0;
 
 #ifdef QMLUI_SOURCE_HW
 	crc = crc32_with_init(data_qml_hw, DATA_QML_HW_SIZE, crc);
 #endif
 
-	for (int i = 0;i < conf_custom_cfg_num();i++) {
+	for (int i = 0; i < conf_custom_cfg_num(); i++)
+	{
 		uint8_t *data = 0;
 		int len = conf_custom_get_cfg_xml(i, &data);
-		if (len > 0) {
+		if (len > 0)
+		{
 			crc = crc32_with_init(data, len, crc);
 		}
 	}
 
-	if (flash_helper_code_size(CODE_IND_QML) > 0) {
+	if (flash_helper_code_size(CODE_IND_QML) > 0)
+	{
 		crc = crc32_with_init(
-				flash_helper_code_data(CODE_IND_QML),
-				flash_helper_code_size(CODE_IND_QML),
-				crc);
+			flash_helper_code_data(CODE_IND_QML),
+			flash_helper_code_size(CODE_IND_QML),
+			crc);
 	}
 
 	return crc;
 }
 
-int main(void) {
+int main(void)
+{
 	halInit();
 	chSysInit();
 
@@ -275,9 +305,11 @@ int main(void) {
 
 	conf_general_init();
 
-	if (flash_helper_verify_flash_memory() == FAULT_CODE_FLASH_CORRUPTION)	{
+	if (flash_helper_verify_flash_memory() == FAULT_CODE_FLASH_CORRUPTION)
+	{
 		// Loop here, it is not safe to run any code
-		while (1) {
+		while (1)
+		{
 			chThdSleepMilliseconds(100);
 			LED_RED_ON();
 			chThdSleepMilliseconds(75);
@@ -308,17 +340,20 @@ int main(void) {
 
 #ifdef HW_HAS_PERMANENT_NRF
 	conf_general_permanent_nrf_found = nrf_driver_init();
-	if (conf_general_permanent_nrf_found) {
+	if (conf_general_permanent_nrf_found)
+	{
 		rfhelp_restart();
-	} else {
+	}
+	else
+	{
 		nrf_driver_stop();
 		// Set the nrf SPI pins to the general SPI interface so that
 		// an external NRF can be used with the NRF app.
 		spi_sw_change_pins(
-				HW_SPI_PORT_NSS, HW_SPI_PIN_NSS,
-				HW_SPI_PORT_SCK, HW_SPI_PIN_SCK,
-				HW_SPI_PORT_MOSI, HW_SPI_PIN_MOSI,
-				HW_SPI_PORT_MISO, HW_SPI_PIN_MISO);
+			HW_SPI_PORT_NSS, HW_SPI_PIN_NSS,
+			HW_SPI_PORT_SCK, HW_SPI_PIN_SCK,
+			HW_SPI_PORT_MOSI, HW_SPI_PIN_MOSI,
+			HW_SPI_PORT_MISO, HW_SPI_PIN_MISO);
 		HW_PERMANENT_NRF_FAILED_HOOK();
 	}
 #endif
@@ -342,63 +377,65 @@ int main(void) {
 	chThdSleepMilliseconds(500);
 	m_init_done = true;
 
+	// // Start RS485 meter communication
+	// app_rs485_meter_start();
+
+	// // Start vehicle state machine (gear/cruise/antitheft)
+	// app_vehicle_fsm_start();
+
 #ifdef BOOT_OK_GPIO
 	palSetPad(BOOT_OK_GPIO, BOOT_OK_PIN);
 #endif
 
 #ifdef CAN_ENABLE
 	// Transmit a CAN boot-frame to notify other nodes on the bus about it.
-	if (appconf->can_mode == CAN_MODE_VESC) {
+	if (appconf->can_mode == CAN_MODE_VESC)
+	{
 		comm_can_transmit_eid(
-				app_get_configuration()->controller_id | (CAN_PACKET_NOTIFY_BOOT << 8),
-				(uint8_t *)HW_NAME, (strlen(HW_NAME) <= CAN_FRAME_MAX_PL_SIZE) ?
-						strlen(HW_NAME) : CAN_FRAME_MAX_PL_SIZE);
+			app_get_configuration()->controller_id | (CAN_PACKET_NOTIFY_BOOT << 8),
+			(uint8_t *)HW_NAME, (strlen(HW_NAME) <= CAN_FRAME_MAX_PL_SIZE) ? strlen(HW_NAME) : CAN_FRAME_MAX_PL_SIZE);
 	}
 #endif
 
 	mempools_free_appconf(appconf);
 
-	for(;;) {
+	for (;;)
+	{
 		chThdSleepMilliseconds(10);
 	}
 }
 
-void main_stop_motor_and_reset(void) {
-	TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
-
-	TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+void main_stop_motor_and_reset(void)
+{
+	tmr_output_channel_mode_select(TMR1, TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_output_channel_mode_select(TMR1, TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_output_channel_mode_select(TMR1, TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_1, TRUE);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_2, TRUE);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_3, TRUE);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_1C, FALSE);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_2C, FALSE);
+	tmr_channel_enable(TMR1, TMR_SELECT_CHANNEL_3C, FALSE);
+	tmr_event_sw_trigger(TMR1, TMR_HALL_SWTRIG);
 
 #ifdef HW_HAS_DRV8313
-		DISABLE_BR();
+	DISABLE_BR();
 #endif
 
 #ifdef HW_HAS_DUAL_MOTORS
-	TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Disable);
-
-	TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
+	tmr_output_channel_mode_select(TMR8, TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_output_channel_mode_select(TMR8, TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_output_channel_mode_select(TMR8, TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_1, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_2, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_3, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_1C, FALSE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_2C, FALSE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_3C, FALSE);
+	tmr_event_sw_trigger(TMR8, TMR_HALL_SWTRIG);
 
 #ifdef HW_HAS_DRV8313_2
-		ENABLE_BR_2();
+	ENABLE_BR_2();
 #endif
 #endif
 

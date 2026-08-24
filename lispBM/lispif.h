@@ -40,7 +40,7 @@ void lispif_add_ext_load_callback(void (*p_func)(bool));
 bool lispif_is_eval_task(void);
 lbm_uint lispif_const_heap_max_ind(void);
 void lispif_disable_all_events(void);
-bool lispif_symbol_to_io(lbm_uint sym, stm32_gpio_t **port, uint32_t *pin);
+bool lispif_symbol_to_io(lbm_uint sym, ioportid_t *port, uint32_t *pin);
 void lispif_stop_lib(void);
 float lispif_get_ppm(void);
 void lispif_process_cmd(unsigned char *data, unsigned int len,

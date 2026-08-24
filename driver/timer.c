@@ -20,32 +20,33 @@
 #include "timer.h"
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_crm.h"
+#include "at32f435_437_tmr.h"
 
 // Settings
-#define TIMER_HZ					1.4e7
+#define TIMER_HZ					14400000U
+
+#if (AT32_TMRCLK1 % TIMER_HZ) != 0U
+#error "AT32 TMR5 clock must be an integer multiple of the VESC timer rate"
+#endif
 
 void timer_init(void) {
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM5, ENABLE);
-	uint16_t PrescalerValue = (uint16_t) ((SYSTEM_CORE_CLOCK / 2) / TIMER_HZ) - 1;
-
-	TIM_TimeBaseInitTypeDef  TIM_TimeBaseStructure;
-	TIM_TimeBaseStructure.TIM_Period = 0xFFFFFFFF;
-	TIM_TimeBaseStructure.TIM_Prescaler = PrescalerValue;
-	TIM_TimeBaseStructure.TIM_ClockDivision = 0;
-	TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
-	TIM_TimeBaseInit(TIM5, &TIM_TimeBaseStructure);
-
-	TIM5->CNT = 0;
-	TIM_Cmd(TIM5, ENABLE);
+	crm_periph_clock_enable(CRM_TMR5_PERIPH_CLOCK, TRUE);
+	tmr_reset(TMR5);
+	/* TMR2/TMR5 power up in 16-bit mode on AT32; enable plus mode first. */
+	tmr_32_bit_function_enable(TMR5, TRUE);
+	tmr_base_init(TMR5, 0xFFFFFFFFU, (AT32_TMRCLK1 / TIMER_HZ) - 1U);
+	tmr_cnt_dir_set(TMR5, TMR_COUNT_UP);
+	tmr_counter_value_set(TMR5, 0U);
+	tmr_counter_enable(TMR5, TRUE);
 }
 
 uint32_t timer_time_now(void) {
-	return TIM5->CNT;
+	return TMR5->cval;
 }
 
 float timer_seconds_elapsed_since(uint32_t time) {
-	uint32_t diff = TIM5->CNT - time;
+	uint32_t diff = TMR5->cval - time;
 	return (float)diff / (float)TIMER_HZ;
 }
 
@@ -56,7 +57,7 @@ float timer_seconds_elapsed_since(uint32_t time) {
  * Seconds to sleep.
  */
 void timer_sleep(float seconds) {
-	uint32_t start_t = TIM5->CNT;
+	uint32_t start_t = TMR5->cval;
 
 	for (;;) {
 		if (timer_seconds_elapsed_since(start_t) >= seconds) {

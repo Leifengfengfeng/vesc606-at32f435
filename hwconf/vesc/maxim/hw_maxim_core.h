@@ -92,16 +92,11 @@
 #define HW_SAMPLE_SHUTDOWN()	hw_sample_shutdown_button()
 #define HW_SHUTDOWN_NO // Normally open button
 
-#define HW_VERY_EARLY_INIT()	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE); \
-								RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE); \
-								palSetPadMode(HW_SHUTDOWN_GPIO, HW_SHUTDOWN_PIN, PAL_MODE_OUTPUT_PUSHPULL); \
-								palSetPadMode(AUX_GPIO, AUX_PIN, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); \
-								palSetPadMode(AUX2_GPIO, AUX2_PIN, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); \
-								HW_SHUTDOWN_HOLD_ON(); \
-								AUX_OFF(); \
-								AUX2_OFF();
+// Hold shutdown pin early to wake up on short pulses
+#define HW_EARLY_INIT()			palSetPadMode(HW_SHUTDOWN_GPIO, HW_SHUTDOWN_PIN, PAL_MODE_OUTPUT_PUSHPULL); \
+								HW_SHUTDOWN_HOLD_ON();
 
-#define HW_EARLY_INIT()			HW_VERY_EARLY_INIT()
+#define MCPWM_FOC_CURRENT_SAMP_OFFSET				(2) // Offset from timer top for ADC samples
 
 /*
  * ADC Vector
@@ -309,7 +304,7 @@
 #define MCCONF_L_IN_CURRENT_MIN			-200.0	// Input current limit in Amperes (Lower)
 #endif
 #ifndef APPCONF_SHUTDOWN_MODE
-#define APPCONF_SHUTDOWN_MODE			SHUTDOWN_MODE_ALWAYS_OFF
+#define APPCONF_SHUTDOWN_MODE			SHUTDOWN_MODE_ALWAYS_ON
 #endif
 #ifndef APPCONF_APP_TO_USE
 #define APPCONF_APP_TO_USE				APP_NONE

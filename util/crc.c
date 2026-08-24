@@ -18,9 +18,8 @@
     */
 
 #include "crc.h"
-#ifndef NO_STM32
-#include "stm32f4xx.h"
-#endif
+#include "at32f435_437_crc.h"
+#include "at32f435_437_crm.h"
 
 // CRC Table
 const unsigned short crc16_tab[] = { 0x0000, 0x1021, 0x2042, 0x3063, 0x4084,
@@ -64,10 +63,9 @@ unsigned short crc16(unsigned char *buf, unsigned int len) {
 	return crc16_rolling(0, buf, len);
 }
 
-#ifndef NO_STM32
 /**
   * @brief  Computes the 32-bit CRC of a given buffer of data word(32-bit) using
-  * Hardware Acceleration.
+  * the AT32F435 hardware CRC unit.
   * @param  pBuffer: pointer to the buffer containing the data to be computed
   * @param  BufferLength: length of the buffer to be computed
   * @retval 32-bit CRC
@@ -76,10 +74,10 @@ uint32_t crc32(uint32_t *pBuffer, uint32_t BufferLength) {
 	uint32_t index = 0;
 
 	for(index = 0; index < BufferLength; index++) {
-		CRC->DR = pBuffer[index];
+		CRC->dt = pBuffer[index];
 	}
 
-	return (CRC->DR);
+	return CRC->dt;
 }
 
 /**
@@ -88,8 +86,10 @@ uint32_t crc32(uint32_t *pBuffer, uint32_t BufferLength) {
   * @retval None
   */
 void crc32_reset(void) {
-	/* Reset CRC generator */
-	CRC->CR |= CRC_CR_RESET;
+	/* The STM32 implementation enabled this clock in its caller. Keeping the
+	 * enable here makes the AT32 API safe before flash_helper is restored. */
+	crm_periph_clock_enable(CRM_CRC_PERIPH_CLOCK, TRUE);
+	CRC->ctrl_bit.rst = 1U;
 }
 
 uint32_t crc32_with_init(const uint8_t *buf, uint32_t len, uint32_t cksum) {
@@ -106,4 +106,3 @@ uint32_t crc32_with_init(const uint8_t *buf, uint32_t len, uint32_t cksum) {
 
 	return ~cksum;
 }
-#endif

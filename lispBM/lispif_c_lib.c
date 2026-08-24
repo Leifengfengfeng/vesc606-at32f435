@@ -36,6 +36,8 @@
 #include "imu.h"
 #include "terminal.h"
 #include "timeout.h"
+
+#define LISP_UART_HALF_DUPLEX (1U << 3U)
 #include "conf_custom.h"
 #include "timer.h"
 #include "ahrs.h"
@@ -159,18 +161,18 @@ static void** lib_get_arg(uint32_t prog_addr) {
 }
 
 static void lib_set_pad_mode(void *gpio, uint32_t pin, uint32_t mode) {
-	palSetPadMode((stm32_gpio_t*)gpio, pin, mode);
+	palSetPadMode((ioportid_t)gpio, pin, mode);
 }
 
 static void lib_set_pad(void *gpio, uint32_t pin) {
-	palSetPad((stm32_gpio_t*)gpio, pin);
+	palSetPad((ioportid_t)gpio, pin);
 }
 
 static void lib_clear_pad(void *gpio, uint32_t pin) {
-	palClearPad((stm32_gpio_t*)gpio, pin);
+	palClearPad((ioportid_t)gpio, pin);
 }
 
-static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_analog) {
+static bool get_gpio(VESC_PIN io, ioportid_t *port, uint32_t *pin, bool *is_analog) {
 	bool res = false;
 	*is_analog = false;
 
@@ -263,7 +265,7 @@ static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_a
 }
 
 static bool lib_io_set_mode(VESC_PIN pin_vesc, VESC_PIN_MODE mode) {
-	stm32_gpio_t *gpio;
+	ioportid_t gpio;
 	uint32_t pin;
 	bool is_analog;
 	bool res = false;
@@ -291,16 +293,16 @@ static bool lib_io_set_mode(VESC_PIN pin_vesc, VESC_PIN_MODE mode) {
 			res = true;
 			break;
 		case VESC_PIN_MODE_OUTPUT_OPEN_DRAIN_PULL_UP:
-			palSetPadMode(gpio, pin, PAL_MODE_OUTPUT_OPENDRAIN | PAL_STM32_PUDR_PULLUP);
+			palSetPadMode(gpio, pin, PAL_MODE_OUTPUT_OPENDRAIN | PAL_AT32_PULL_UP);
 			res = true;
 			break;
 		case VESC_PIN_MODE_OUTPUT_OPEN_DRAIN_PULL_DOWN:
-			palSetPadMode(gpio, pin, PAL_MODE_OUTPUT_OPENDRAIN | PAL_STM32_PUDR_PULLDOWN);
+			palSetPadMode(gpio, pin, PAL_MODE_OUTPUT_OPENDRAIN | PAL_AT32_PULL_DOWN);
 			res = true;
 			break;
 		case VESC_PIN_MODE_ANALOG:
 			if (is_analog) {
-				palSetPadMode(gpio, pin, PAL_STM32_MODE_ANALOG);
+				palSetPadMode(gpio, pin, PAL_AT32_MODE_ANALOG);
 				res = true;
 			}
 			break;
@@ -311,7 +313,7 @@ static bool lib_io_set_mode(VESC_PIN pin_vesc, VESC_PIN_MODE mode) {
 }
 
 static bool lib_io_write(VESC_PIN pin_vesc, int state) {
-	stm32_gpio_t *gpio;
+	ioportid_t gpio;
 	uint32_t pin;
 	bool is_analog;
 	bool res = false;
@@ -325,7 +327,7 @@ static bool lib_io_write(VESC_PIN pin_vesc, int state) {
 }
 
 static bool lib_io_read(VESC_PIN pin_vesc) {
-	stm32_gpio_t *gpio;
+	ioportid_t gpio;
 	uint32_t pin;
 	bool is_analog;
 	bool res = false;
@@ -351,11 +353,11 @@ static float lib_io_read_analog(VESC_PIN pin_vesc) {
 
 static bool lib_io_get_st_pin(VESC_PIN vesc_pin, void **gpio, uint32_t *pin) {
 	bool analog;
-	return get_gpio(vesc_pin, (stm32_gpio_t**)gpio, pin, &analog);
+	return get_gpio(vesc_pin, (ioportid_t*)gpio, pin, &analog);
 }
 
 static bool lib_symbol_to_io(lbm_uint sym, void **gpio, uint32_t *pin) {
-	return lispif_symbol_to_io(sym, (stm32_gpio_t**)gpio, pin);
+	return lispif_symbol_to_io(sym, (ioportid_t*)gpio, pin);
 }
 
 static SerialConfig uart_cfg = {
@@ -375,7 +377,7 @@ static bool lib_uart_start(uint32_t baudrate, bool half_duplex) {
 	mempools_free_appconf(appconf);
 
 	uart_cfg.speed = baudrate;
-	uart_cfg.cr3 = half_duplex ? USART_CR3_HDSEL : 0;
+	uart_cfg.ctrl3 = half_duplex ? LISP_UART_HALF_DUPLEX : 0U;
 
 	sdStop(&HW_UART_DEV);
 	sdStart(&HW_UART_DEV, &uart_cfg);
@@ -394,12 +396,12 @@ static void wait_uart_tx_task(void *arg) {
 		chThdSleepMilliseconds(1);
 	}
 	chThdSleepMilliseconds(1);
-	HW_UART_DEV.usart->CR1 |= USART_CR1_RE;
+	HW_UART_DEV.usart->ctrl1_bit.ren = TRUE;
 }
 
 static bool lib_uart_write(const uint8_t *data, uint32_t size) {
-	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
-		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
+	if (uart_cfg.ctrl3 & LISP_UART_HALF_DUPLEX) {
+		HW_UART_DEV.usart->ctrl1_bit.ren = FALSE;
 		sdWrite(&HW_UART_DEV, data, size);
 		worker_execute(wait_uart_tx_task, 0);
 	} else{

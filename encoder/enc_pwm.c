@@ -21,7 +21,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "mc_interface.h"
 #include "utils_math.h"
 #include "hw.h"
@@ -57,7 +57,7 @@ static void icuwidthcb(ICUDriver *icup) {
 	m_icu_angle_last = m_icu_angle;
 
 	if (m_update_abi) {
-		HW_ENC_TIM->CNT = m_icu_angle / 360.0 * (float)(HW_ENC_TIM->ARR);
+		HW_ENC_TIM->cval = m_icu_angle / 360.0 * (float)(HW_ENC_TIM->pr);
 	}
 }
 

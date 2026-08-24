@@ -33,8 +33,8 @@ typedef enum {
 } I2C_BB_RATE;
 
 typedef struct {
-	stm32_gpio_t *sda_gpio; int sda_pin;
-	stm32_gpio_t *scl_gpio; int scl_pin;
+	ioportid_t sda_gpio; int sda_pin;
+	ioportid_t scl_gpio; int scl_pin;
 	I2C_BB_RATE rate;
 	bool has_started;
 	bool has_error;

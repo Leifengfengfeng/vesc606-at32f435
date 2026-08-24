@@ -19,7 +19,9 @@
 
 #include "timeout.h"
 #include "mc_interface.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_crm.h"
+#include "at32f435_437_debug.h"
+#include "at32f435_437_wdt.h"
 #include "shutdown.h"
 #include "utils.h"
 
@@ -47,10 +49,15 @@ void timeout_init(void) {
 	kill_sw_active = false;
 	init_done = true;
 
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+	/* Keep the watchdog active in normal operation, but freeze it while the
+	 * Cortex-M core is halted by J-Link. This is the AT32 equivalent of the
+	 * STM32 DBGMCU IWDG-stop control and makes source-level stepping safe. */
+	debug_apb1_periph_mode_set(DEBUG_WDT_PAUSE, TRUE);
+
+	wdt_register_write_enable(TRUE);
 
 	// IWDG counter clock: LSI/4
-	IWDG_SetPrescaler(IWDG_Prescaler_4);
+	wdt_divider_set(WDT_CLK_DIV_4);
 
 	/* Set counter reload value to obtain 12ms IWDG TimeOut.
 	 *
@@ -71,12 +78,12 @@ void timeout_init(void) {
 	 *
 	 * When LSI clock runs the slowest, the IWDG will expire every 33.17ms
 	*/
-	IWDG_SetReload(140);
+	wdt_reload_value_set(140U);
 
-	IWDG_ReloadCounter();
+	wdt_counter_reload();
 
 	/* Enable IWDG (the LSI oscillator will be enabled by hardware) */
-	IWDG_Enable();
+	wdt_enable();
 
 	chThdSleepMilliseconds(10);
 
@@ -134,21 +141,23 @@ void timeout_configure_IWDT_slowest(void) {
 	// as that can cause a shutdown.
 	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
+	while ((wdt_flag_get(WDT_RLDF_UPDATE_FLAG) != RESET) ||
+		(wdt_flag_get(WDT_DIVF_UPDATE_FLAG) != RESET)) {
 		// Continue to kick the dog
-		IWDG_ReloadCounter();
+		wdt_counter_reload();
 	}
 
 	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+	wdt_register_write_enable(TRUE);
 	// Update configuration
-	IWDG_SetReload(4000);
-	IWDG_SetPrescaler(IWDG_Prescaler_256);
+	wdt_reload_value_set(4000U);
+	wdt_divider_set(WDT_CLK_DIV_256);
 
 	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
+	while ((wdt_flag_get(WDT_RLDF_UPDATE_FLAG) != RESET) ||
+		(wdt_flag_get(WDT_DIVF_UPDATE_FLAG) != RESET)) {
 		// Continue to kick the dog
-		IWDG_ReloadCounter();
+		wdt_counter_reload();
 	}
 }
 
@@ -159,30 +168,32 @@ void timeout_configure_IWDT(void) {
 
 	SHUTDOWN_SET_SAMPLING_DISABLED(false);
 
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
+	while ((wdt_flag_get(WDT_RLDF_UPDATE_FLAG) != RESET) ||
+		(wdt_flag_get(WDT_DIVF_UPDATE_FLAG) != RESET)) {
 		// Continue to kick the dog
-		IWDG_ReloadCounter();
+		wdt_counter_reload();
 	}
 
 	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+	wdt_register_write_enable(TRUE);
 	// Update configuration
-	IWDG_SetReload(140);
-	IWDG_SetPrescaler(IWDG_Prescaler_4);
+	wdt_reload_value_set(140U);
+	wdt_divider_set(WDT_CLK_DIV_4);
 
 	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
+	while ((wdt_flag_get(WDT_RLDF_UPDATE_FLAG) != RESET) ||
+		(wdt_flag_get(WDT_DIVF_UPDATE_FLAG) != RESET)) {
 		// Continue to kick the dog
-		IWDG_ReloadCounter();
+		wdt_counter_reload();
 	}
 }
 
 bool timeout_had_IWDG_reset(void) {
 	// Check if the system has resumed from IWDG reset
-	if (RCC_GetFlagStatus(RCC_FLAG_IWDGRST) != RESET) {
+	if (crm_flag_get(CRM_WDT_RESET_FLAG) != RESET) {
 		/* IWDGRST flag set */
 		/* Clear reset flags */
-		RCC_ClearFlag();
+		crm_flag_clear(CRM_ALL_RESET_FLAG);
 		return true;
 	}
 
@@ -264,7 +275,7 @@ static THD_FUNCTION(timeout_thread, arg) {
 
 		if (threads_ok == true) {
 			// Feed WDT
-			IWDG_ReloadCounter();	// must reload in <12ms
+			wdt_counter_reload();	// must reload in <12ms
 		} else {
 			// not reloading the watchdog will produce a reset.
 			// This can be checked from the GUI logs as

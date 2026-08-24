@@ -30,6 +30,7 @@
 #include "crc.h"
 #include "pwm_servo.h"
 #include "servo_dec.h"
+#include "app_rs485_meter.h"
 
 // Private variables
 static app_configuration appconf = {0};
@@ -65,6 +66,7 @@ void app_set_configuration(app_configuration *conf) {
 		app_uartcomm_stop(UART_PORT_COMM_HEADER);
 		app_nunchuk_stop();
 		app_pas_stop();
+		app_rs485_meter_stop();
 
 #ifdef APP_CUSTOM_TO_USE
 		app_custom_stop();
@@ -128,6 +130,10 @@ void app_set_configuration(app_configuration *conf) {
 		case APP_ADC_PAS:
 			app_adc_start(false);
 			app_pas_start(false);
+			break;
+
+		case APP_RS485_METER:
+			app_rs485_meter_start();
 			break;
 
 		case APP_NRF:

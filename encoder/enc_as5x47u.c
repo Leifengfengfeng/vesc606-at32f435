@@ -22,7 +22,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "hw.h"
 #include "mc_interface.h"
 #include "utils_math.h"
@@ -255,13 +255,13 @@ bool enc_as5x47u_init(AS5x47U_config_t *cfg) {
 	memset(&cfg->state, 0, sizeof(AS5x47U_state));
 
 	palSetPadMode(cfg->sck_gpio, cfg->sck_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 	palSetPadMode(cfg->miso_gpio, cfg->miso_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 	palSetPadMode(cfg->nss_gpio, cfg->nss_pin,
-			PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_OUTPUT_PUSHPULL);
 	palSetPadMode(cfg->mosi_gpio, cfg->mosi_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 
 	cfg->spi_dev->app_arg = (void*)cfg;
 	cfg->spi_dev->err_cb = as5x47u_spi_err_callback;
@@ -369,7 +369,7 @@ static void AS5x47U_start_spi_exchange_precalc_crc(AS5x47U_config_t *cfg,
 	// causes the RXNE flag to be set when an exchange starts, causing the first byte of
 	// data received to be from the previous exchange. This is corrected by reading the
 	// SPI data register, clearing the RXNE flag.
-	volatile uint32_t test = cfg->spi_dev->spi->DR;
+	volatile uint32_t test = cfg->spi_dev->spi->dt;
 	(void)test; // get rid of unused warning
 
 	spiSelectI(cfg->spi_dev);

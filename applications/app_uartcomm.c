@@ -54,7 +54,7 @@ static bool send_mutex_init_done[UART_NUMBER] = {false};
 static SerialConfig uart_cfg[UART_NUMBER] = {{
 		BAUDRATE,
 		0,
-		USART_CR2_LINEN,
+		AT32_USART_CTRL2_STOP1_BITS,
 		0
 }};
 
@@ -62,8 +62,8 @@ static SerialConfig uart_cfg[UART_NUMBER] = {{
 // for Rx and Tx, feature not a bug XD
 static SerialDriver *serialPortDriverTx[UART_NUMBER];
 static SerialDriver *serialPortDriverRx[UART_NUMBER];
-static stm32_gpio_t * TxGpioPort[UART_NUMBER];
-static stm32_gpio_t * RxGpioPort[UART_NUMBER];
+static ioportid_t TxGpioPort[UART_NUMBER];
+static ioportid_t RxGpioPort[UART_NUMBER];
 static uint8_t TxGpioPin[UART_NUMBER], RxGpioPin[UART_NUMBER], gpioAF[UART_NUMBER];
 static PACKET_STATE_t packet_state[UART_NUMBER];
 static bool pins_enabled[UART_NUMBER];
@@ -155,10 +155,10 @@ void app_uartcomm_start(UART_PORT port_number) {
 	sdStart(serialPortDriverTx[port_number], &uart_cfg[port_number]);
 	uart_is_running[port_number] = true;
 
-	palSetPadMode(TxGpioPort[port_number], TxGpioPin[port_number], PAL_MODE_ALTERNATE(gpioAF[port_number]) |
-			PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_PULLUP);
-	palSetPadMode(RxGpioPort[port_number], RxGpioPin[port_number], PAL_MODE_ALTERNATE(gpioAF[port_number]) |
-			PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_PULLUP);
+	palSetPadMode(TxGpioPort[port_number], TxGpioPin[port_number],
+			PAL_MODE_ALTERNATE(gpioAF[port_number]) | PAL_AT32_PULL_UP);
+	palSetPadMode(RxGpioPort[port_number], RxGpioPin[port_number],
+			PAL_MODE_ALTERNATE(gpioAF[port_number]) | PAL_AT32_PULL_UP);
 	pins_enabled[port_number] = true;
 }
 
@@ -205,12 +205,10 @@ void app_uartcomm_configure(uint32_t baudrate, bool enabled, UART_PORT port_numb
 		sdStart(serialPortDriverRx[port_number], &uart_cfg[port_number]);
 
 		if (enabled && !pins_enabled[port_number]) {
-			palSetPadMode(TxGpioPort[port_number], TxGpioPin[port_number], PAL_MODE_ALTERNATE(gpioAF[port_number]) |
-					PAL_STM32_OSPEED_HIGHEST |
-					PAL_STM32_PUDR_PULLUP);
-			palSetPadMode(RxGpioPort[port_number], RxGpioPin[port_number], PAL_MODE_ALTERNATE(gpioAF[port_number]) |
-					PAL_STM32_OSPEED_HIGHEST |
-					PAL_STM32_PUDR_PULLUP);
+			palSetPadMode(TxGpioPort[port_number], TxGpioPin[port_number],
+					PAL_MODE_ALTERNATE(gpioAF[port_number]) | PAL_AT32_PULL_UP);
+			palSetPadMode(RxGpioPort[port_number], RxGpioPin[port_number],
+					PAL_MODE_ALTERNATE(gpioAF[port_number]) | PAL_AT32_PULL_UP);
 			pins_enabled[port_number] = true;
 		} else if (!enabled && pins_enabled[port_number]) {
 			palSetPadMode(TxGpioPort[port_number], TxGpioPin[port_number], PAL_MODE_INPUT);

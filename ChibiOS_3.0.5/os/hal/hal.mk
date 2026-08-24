@@ -2,10 +2,15 @@
 # from this list, you can disable parts of the HAL by editing halconf.h.
 ifeq ($(USE_SMART_BUILD),yes)
 
+# The default VESC build keeps its historical root halconf.h. Native ports
+# can point the smart-build source scanner at a smaller, port-specific file
+# while the C preprocessor still evaluates the guarded root configuration.
+HALCONF_FILE ?= halconf.h
+
 ifeq ($(OS),Windows_NT)
-  HALCONF := $(strip $(shell powershell -noprofile -command "& {cat halconf.h | findstr -i define}"))
+  HALCONF := $(strip $(shell powershell -noprofile -command "& {cat '$(HALCONF_FILE)' | findstr -i define}"))
 else
-  HALCONF := $(strip $(shell cat halconf.h | egrep -e "define"))
+  HALCONF := $(strip $(shell cat $(HALCONF_FILE) | egrep -e "define"))
 endif
 
 

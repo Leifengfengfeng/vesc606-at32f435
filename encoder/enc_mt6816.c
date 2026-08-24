@@ -23,7 +23,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "hw.h"
 #include "mc_interface.h"
 #include "utils_math.h"
@@ -43,13 +43,13 @@ bool enc_mt6816_init(MT6816_config_t *cfg) {
 	memset(&cfg->state, 0, sizeof(MT6816_state));
 
 	palSetPadMode(cfg->sck_gpio, cfg->sck_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 	palSetPadMode(cfg->miso_gpio, cfg->miso_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 	palSetPadMode(cfg->nss_gpio, cfg->nss_pin,
-			PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_OUTPUT_PUSHPULL);
 	palSetPadMode(cfg->mosi_gpio, cfg->mosi_pin,
-			PAL_MODE_ALTERNATE(cfg->spi_af) | PAL_STM32_OSPEED_HIGHEST);
+			PAL_MODE_ALTERNATE(cfg->spi_af));
 
 	spiStart(cfg->spi_dev, &(cfg->hw_spi_cfg));
 

@@ -56,7 +56,7 @@ AD2S1205_config_t encoder_cfg_ad2s1205 = {
 		{ // BB_SPI
 				HW_SPI_PORT_NSS, HW_SPI_PIN_NSS,
 				HW_SPI_PORT_SCK, HW_SPI_PIN_SCK,
-#if defined(HW_SPI_PORT_MOSI) && AS504x_USE_SW_MOSI_PIN
+#if defined(HW_SPI_PORT_MOSI) && defined(AS504x_USE_SW_MOSI_PIN) && AS504x_USE_SW_MOSI_PIN
 				HW_SPI_PORT_MOSI, HW_SPI_PIN_MOSI,
 #else
 				0, 0,
@@ -131,7 +131,7 @@ TS5700N8501_config_t encoder_cfg_TS5700N8501 = {
 		{// UART CONFIG
 				2500000,
 				0,
-				USART_CR2_LINEN,
+				AT32_USART_CTRL2_LINEN,
 				0
 		},
 #else

@@ -57,6 +57,8 @@
 #include "buffer.h"
 #include "crc.h"
 #include "shutdown.h"
+
+#define LISP_UART_HALF_DUPLEX (1U << 3U)
 #include "app.h"
 #include "comm_usb.h"
 #include "flash_helper.h"
@@ -1503,18 +1505,18 @@ static lbm_value ext_sysinfo(lbm_value *args, lbm_uint argn) {
 #endif
 	} else if (compare_symbol(name, &syms_vesc.uuid)) {
 		res = ENC_SYM_NIL;
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[11]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[10]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[9]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[8]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[7]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[6]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[5]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[4]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[3]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[2]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[1]), res);
-		res = lbm_cons(lbm_enc_i(STM32_UUID_8[0]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[11]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[10]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[9]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[8]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[7]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[6]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[5]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[4]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[3]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[2]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[1]), res);
+		res = lbm_cons(lbm_enc_i(HW_UUID_8[0]), res);
 	} else if (compare_symbol(name, &syms_vesc.runtime)) {
 		res = lbm_enc_u64(g_backup.runtime);
 	} else if (compare_symbol(name, &syms_vesc.odometer)) {
@@ -3133,7 +3135,7 @@ static lbm_value ext_uart_start(lbm_value *args, lbm_uint argn) {
 	mempools_free_appconf(appconf);
 
 	uart_cfg.speed = baud;
-	uart_cfg.cr3 = half_duplex ? USART_CR3_HDSEL : 0;
+	uart_cfg.ctrl3 = half_duplex ? LISP_UART_HALF_DUPLEX : 0U;
 
 	sdStop(&HW_UART_DEV);
 	sdStart(&HW_UART_DEV, &uart_cfg);
@@ -3164,7 +3166,7 @@ static void wait_uart_tx_task(void *arg) {
 		chThdSleepMilliseconds(1);
 	}
 	chThdSleepMilliseconds(1);
-	HW_UART_DEV.usart->CR1 |= USART_CR1_RE;
+	HW_UART_DEV.usart->ctrl1_bit.ren = TRUE;
 }
 
 static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
@@ -3204,8 +3206,8 @@ static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
 		}
 	}
 
-	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
-		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
+	if (uart_cfg.ctrl3 & LISP_UART_HALF_DUPLEX) {
+		HW_UART_DEV.usart->ctrl1_bit.ren = FALSE;
 		sdWrite(&HW_UART_DEV, to_send_ptr, ind);
 		worker_execute(wait_uart_tx_task, 0);
 	} else{
@@ -3345,7 +3347,7 @@ static lbm_value ext_i2c_start(lbm_value *args, lbm_uint argn) {
 		}
 	}
 
-	stm32_gpio_t *sda_gpio = HW_UART_RX_PORT;
+	ioportid_t sda_gpio = HW_UART_RX_PORT;
 	uint32_t sda_pin = HW_UART_RX_PIN;
 	if (argn >= 2) {
 		if (!lbm_is_symbol(args[1]) ||
@@ -3356,7 +3358,7 @@ static lbm_value ext_i2c_start(lbm_value *args, lbm_uint argn) {
 	i2c_cfg.sda_gpio = sda_gpio;
 	i2c_cfg.sda_pin = sda_pin;
 
-	stm32_gpio_t *scl_gpio = HW_UART_TX_PORT;
+	ioportid_t scl_gpio = HW_UART_TX_PORT;
 	uint32_t scl_pin = HW_UART_TX_PIN;
 	if (argn >= 3) {
 		if (!lbm_is_symbol(args[2]) ||
@@ -3507,9 +3509,9 @@ static lbm_value ext_gpio_configure(lbm_value *args, lbm_uint argn) {
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_od)) {
 		mode = PAL_MODE_OUTPUT_OPENDRAIN;
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_od_pu)) {
-		mode = PAL_MODE_OUTPUT_OPENDRAIN | PAL_STM32_PUDR_PULLUP;
+		mode = PAL_MODE_OUTPUT_OPENDRAIN | PAL_AT32_PULL_UP;
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_od_pd)) {
-		mode = PAL_MODE_OUTPUT_OPENDRAIN | PAL_STM32_PUDR_PULLDOWN;
+		mode = PAL_MODE_OUTPUT_OPENDRAIN | PAL_AT32_PULL_DOWN;
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_in)) {
 		mode = PAL_MODE_INPUT;
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_in_pu)) {
@@ -3517,12 +3519,12 @@ static lbm_value ext_gpio_configure(lbm_value *args, lbm_uint argn) {
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_in_pd)) {
 		mode = PAL_MODE_INPUT_PULLDOWN;
 	} else if (compare_symbol(name, &syms_vesc.pin_mode_analog)) {
-		mode = PAL_STM32_MODE_ANALOG;
+		mode = PAL_AT32_MODE_ANALOG;
 	} else {
 		return ENC_SYM_EERROR;
 	}
 
-	stm32_gpio_t *port; uint32_t pin;
+	ioportid_t port; uint32_t pin;
 	if (lispif_symbol_to_io(lbm_dec_sym(args[0]), &port, &pin)) {
 		palSetPadMode(port, pin, mode);
 	} else {
@@ -3539,7 +3541,7 @@ static lbm_value ext_gpio_write(lbm_value *args, lbm_uint argn) {
 		return ENC_SYM_EERROR;
 	}
 
-	stm32_gpio_t *port; uint32_t pin;
+	ioportid_t port; uint32_t pin;
 	if (lispif_symbol_to_io(lbm_dec_sym(args[0]), &port, &pin)) {
 		palWritePad(port, pin, lbm_dec_as_i32(args[1]));
 	} else {
@@ -3556,7 +3558,7 @@ static lbm_value ext_gpio_read(lbm_value *args, lbm_uint argn) {
 		return ENC_SYM_EERROR;
 	}
 
-	stm32_gpio_t *port; uint32_t pin;
+	ioportid_t port; uint32_t pin;
 	if (lispif_symbol_to_io(lbm_dec_sym(args[0]), &port, &pin)) {
 		return lbm_enc_i(palReadPad(port, pin));
 	} else {
@@ -6380,7 +6382,7 @@ void lispif_disable_all_events(void) {
 }
 
 // Note: This function is only safe to use from LBM extensions or while the evaluator is paused
-bool lispif_symbol_to_io(lbm_uint sym, stm32_gpio_t **port, uint32_t *pin) {
+bool lispif_symbol_to_io(lbm_uint sym, ioportid_t *port, uint32_t *pin) {
 	if (compare_symbol(sym, &syms_vesc.pin_rx)) {
 #ifdef HW_UART_RX_PORT
 		*port = HW_UART_RX_PORT; *pin = HW_UART_RX_PIN;

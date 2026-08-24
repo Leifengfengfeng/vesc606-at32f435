@@ -5,6 +5,8 @@ APPSRC =	applications/app.c \
 			applications/app_uartcomm.c \
 			applications/app_nunchuk.c \
 			applications/app_pas.c \
-			applications/app_custom.c
+			applications/app_custom.c \
+			applications/app_rs485_meter.c \
+			applications/app_vehicle_fsm.c
 
 APPINC = applications

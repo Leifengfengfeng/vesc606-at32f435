@@ -36,33 +36,39 @@ uint32_t pwm_servo_init(uint32_t freq_hz, float duty) {
 	utils_truncate_number_uint32(&freq_hz, TIM_CLOCK / 65000, TIM_CLOCK / 100);
 
 	palSetPadMode(HW_ICU_GPIO, HW_ICU_PIN, PAL_MODE_ALTERNATE(HW_ICU_GPIO_AF) |
-			PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_FLOATING);
+			PAL_AT32_DRIVE_STRONGER | PAL_AT32_PULL_NONE);
 
 	HW_ICU_TIM_CLK_EN();
 
-	HW_ICU_TIMER->CR1 = 0;
-	HW_ICU_TIMER->ARR = (uint16_t)((uint32_t)TIM_CLOCK / (uint32_t)freq_hz);
-	HW_ICU_TIMER->PSC = (uint16_t)((168000000 / 2) / TIM_CLOCK) - 1;
-	HW_ICU_TIMER->EGR = TIM_PSCReloadMode_Immediate;
+	tmr_reset(HW_ICU_TIMER);
+	tmr_base_init(HW_ICU_TIMER,
+			(uint32_t)TIM_CLOCK / (uint32_t)freq_hz,
+			(AT32_TMRCLK1 / TIM_CLOCK) - 1U);
+	tmr_event_sw_trigger(HW_ICU_TIMER, TMR_OVERFLOW_SWTRIG);
 
 	utils_truncate_number(&duty, 0.0, 1.0);
-	uint32_t output = (uint32_t)((float)HW_ICU_TIMER->ARR * duty);
+	uint32_t output = (uint32_t)((float)tmr_period_value_get(HW_ICU_TIMER) * duty);
+	tmr_output_config_type output_config;
+	tmr_output_default_para_init(&output_config);
+	output_config.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
+	output_config.oc_polarity = TMR_OUTPUT_ACTIVE_HIGH;
+	output_config.oc_output_state = TRUE;
 
 	if (HW_ICU_CHANNEL == ICU_CHANNEL_1) {
-		HW_ICU_TIMER->CCER = TIM_OutputState_Enable;
-		HW_ICU_TIMER->CCMR1 = TIM_OCMode_PWM1 | TIM_OCPreload_Enable;
-		HW_ICU_TIMER->CCR1 = output;
+		tmr_output_channel_config(HW_ICU_TIMER, TMR_SELECT_CHANNEL_1, &output_config);
+		tmr_output_channel_buffer_enable(HW_ICU_TIMER, TMR_SELECT_CHANNEL_1, TRUE);
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_1, output);
 	} else if (HW_ICU_CHANNEL == ICU_CHANNEL_2) {
-		HW_ICU_TIMER->CCER = (TIM_OutputState_Enable << 4);
-		HW_ICU_TIMER->CCMR1 = (TIM_OCMode_PWM1 << 8) | (TIM_OCPreload_Enable << 8);
-		HW_ICU_TIMER->CCR2 = output;
+		tmr_output_channel_config(HW_ICU_TIMER, TMR_SELECT_CHANNEL_2, &output_config);
+		tmr_output_channel_buffer_enable(HW_ICU_TIMER, TMR_SELECT_CHANNEL_2, TRUE);
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_2, output);
 	}
 
-	HW_ICU_TIMER->CR1 |= TIM_CR1_ARPE;
+	tmr_period_buffer_enable(HW_ICU_TIMER, TRUE);
 
 	pwm_servo_set_servo_out(0.5);
 
-	HW_ICU_TIMER->CR1 |= TIM_CR1_CEN;
+	tmr_counter_enable(HW_ICU_TIMER, TRUE);
 
 	m_is_running = true;
 
@@ -76,7 +82,8 @@ void pwm_servo_init_servo(void) {
 void pwm_servo_stop(void) {
 	if (m_is_running) {
 		palSetPadMode(HW_ICU_GPIO, HW_ICU_PIN, PAL_MODE_INPUT);
-		TIM_DeInit(HW_ICU_TIMER);
+		tmr_counter_enable(HW_ICU_TIMER, FALSE);
+		tmr_reset(HW_ICU_TIMER);
 	}
 
 	m_is_running = false;
@@ -88,15 +95,16 @@ float pwm_servo_set_duty(float duty) {
 	}
 
 	utils_truncate_number(&duty, 0.0, 1.0);
-	uint32_t output = (uint32_t)((float)HW_ICU_TIMER->ARR * duty);
+	uint32_t period = tmr_period_value_get(HW_ICU_TIMER);
+	uint32_t output = (uint32_t)((float)period * duty);
 
 	if (HW_ICU_CHANNEL == ICU_CHANNEL_1) {
-		HW_ICU_TIMER->CCR1 = output;
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_1, output);
 	} else if (HW_ICU_CHANNEL == ICU_CHANNEL_2) {
-		HW_ICU_TIMER->CCR2 = output;
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_2, output);
 	}
 
-	return (float)output / (float)HW_ICU_TIMER->ARR;
+	return (float)output / (float)period;
 
 }
 
@@ -112,9 +120,9 @@ void pwm_servo_set_servo_out(float output) {
 	us *= (float)TIM_CLOCK / 1000000.0;
 
 	if (HW_ICU_CHANNEL == ICU_CHANNEL_1) {
-		HW_ICU_TIMER->CCR1 = (uint32_t)us;
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_1, (uint32_t)us);
 	} else if (HW_ICU_CHANNEL == ICU_CHANNEL_2) {
-		HW_ICU_TIMER->CCR2 = (uint32_t)us;
+		tmr_channel_value_set(HW_ICU_TIMER, TMR_SELECT_CHANNEL_2, (uint32_t)us);
 	}
 }
 

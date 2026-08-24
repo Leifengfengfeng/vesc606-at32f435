@@ -24,7 +24,7 @@
 #include "conf_general.h"
 #include "mpu9150.h"
 #include "utils_math.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "i2c_bb.h"
 #include "terminal.h"
 #include "commands.h"
@@ -75,8 +75,8 @@ static thread_t *mpu_tp = 0;
 // Function pointers
 static void(*read_callback)(float *accel, float *gyro, float *mag) = 0;
 
-void mpu9150_init(stm32_gpio_t *sda_gpio, int sda_pin,
-		stm32_gpio_t *scl_gpio, int scl_pin,
+void mpu9150_init(ioportid_t sda_gpio, int sda_pin,
+		ioportid_t scl_gpio, int scl_pin,
 		stkalign_t *work_area, size_t work_area_size) {
 
 	failed_reads = 0;

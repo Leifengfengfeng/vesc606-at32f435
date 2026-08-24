@@ -23,7 +23,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437.h"
 #include "servo_dec.h"
 #include "mc_interface.h"
 #include "timeout.h"
@@ -562,4 +562,3 @@ static THD_FUNCTION(ppm_thread, arg) {
 
 	}
 }
-

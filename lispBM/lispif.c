@@ -29,7 +29,7 @@
 #include "timeout.h"
 #include "lispbm.h"
 #include "mempools.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_flash.h"
 #include "lbm_prof.h"
 #include "utils.h"
 
@@ -884,11 +884,16 @@ static bool image_write(uint32_t w, int32_t ix, bool const_heap) {
 		return false;
 	}
 
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-	FLASH_ProgramWord((uint32_t)(image_ptr + ix), w);
-	FLASH_Lock();
+	flash_unlock();
+	flash_flag_clear(FLASH_BANK1_ODF_FLAG | FLASH_BANK1_PRGMERR_FLAG |
+			FLASH_BANK1_EPPERR_FLAG | FLASH_BANK2_ODF_FLAG |
+			FLASH_BANK2_PRGMERR_FLAG | FLASH_BANK2_EPPERR_FLAG);
+	flash_status_type status = flash_word_program((uint32_t)(image_ptr + ix), w);
+	flash_lock();
+
+	if (status != FLASH_OPERATE_DONE) {
+		return false;
+	}
 
 	if (image_ptr[ix] != w) {
 		return false;

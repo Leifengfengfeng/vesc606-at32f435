@@ -26,13 +26,13 @@
 #include "stdbool.h"
 
 typedef struct {
-	stm32_gpio_t *nss_gpio;
+	ioportid_t nss_gpio;
 	int nss_pin;
-	stm32_gpio_t *sck_gpio;
+	ioportid_t sck_gpio;
 	int sck_pin;
-	stm32_gpio_t *mosi_gpio;
+	ioportid_t mosi_gpio;
 	int mosi_pin;
-	stm32_gpio_t *miso_gpio;
+	ioportid_t miso_gpio;
 	int miso_pin;
 	mutex_t mutex;
 } spi_bb_state;

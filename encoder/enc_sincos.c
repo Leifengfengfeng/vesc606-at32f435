@@ -23,7 +23,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "mc_interface.h"
 #include "utils_math.h"
 #include "hw.h"

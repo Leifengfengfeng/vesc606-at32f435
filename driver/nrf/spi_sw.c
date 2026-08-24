@@ -23,13 +23,13 @@
 
 // Private variables
 static bool m_init_done = false;
-static stm32_gpio_t *m_port_csn = NRF_PORT_CSN;
+static ioportid_t m_port_csn = NRF_PORT_CSN;
 static int m_pin_csn = NRF_PIN_CSN;
-static stm32_gpio_t *m_port_sck = NRF_PORT_SCK;
+static ioportid_t m_port_sck = NRF_PORT_SCK;
 static int m_pin_sck = NRF_PIN_SCK;
-static stm32_gpio_t *m_port_mosi = NRF_PORT_MOSI;
+static ioportid_t m_port_mosi = NRF_PORT_MOSI;
 static int m_pin_mosi = NRF_PIN_MOSI;
-static stm32_gpio_t *m_port_miso = NRF_PORT_MISO;
+static ioportid_t m_port_miso = NRF_PORT_MISO;
 static int m_pin_miso = NRF_PIN_MISO;
 
 // Private functions
@@ -57,10 +57,10 @@ void spi_sw_stop(void) {
 }
 
 void spi_sw_change_pins(
-		stm32_gpio_t *port_csn, int pin_csn,
-		stm32_gpio_t *port_sck, int pin_sck,
-		stm32_gpio_t *port_mosi, int pin_mosi,
-		stm32_gpio_t *port_miso, int pin_miso) {
+		ioportid_t port_csn, int pin_csn,
+		ioportid_t port_sck, int pin_sck,
+		ioportid_t port_mosi, int pin_mosi,
+		ioportid_t port_miso, int pin_miso) {
 
 	bool init_was_done = m_init_done;
 

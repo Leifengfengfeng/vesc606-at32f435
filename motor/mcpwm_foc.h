@@ -4,18 +4,18 @@
 	This file is part of the VESC firmware.
 
 	The VESC firmware is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
 
-    The VESC firmware is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
+	The VESC firmware is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
 
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <http://www.gnu.org/licenses/>.
-    */
+	You should have received a copy of the GNU General Public License
+	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+	*/
 
 #ifndef MCPWM_FOC_H_
 #define MCPWM_FOC_H_
@@ -112,29 +112,29 @@ int mcpwm_foc_dc_cal(bool cal_undriven);
 void mcpwm_foc_print_state(void);
 float mcpwm_foc_get_last_adc_isr_duration(void);
 void mcpwm_foc_get_current_offsets(
-		volatile float *curr0_offset,
-		volatile float *curr1_offset,
-		volatile float *curr2_offset,
-		bool is_second_motor);
+	volatile float *curr0_offset,
+	volatile float *curr1_offset,
+	volatile float *curr2_offset,
+	bool is_second_motor);
 void mcpwm_foc_set_current_offsets(
-		volatile float curr0_offset,
-		volatile float curr1_offset,
-		volatile float curr2_offset);
+	volatile float curr0_offset,
+	volatile float curr1_offset,
+	volatile float curr2_offset);
 void mcpwm_foc_get_voltage_offsets(
-		float *v0_offset,
-		float *v1_offset,
-		float *v2_offset,
-		bool is_second_motor);
+	float *v0_offset,
+	float *v1_offset,
+	float *v2_offset,
+	bool is_second_motor);
 void mcpwm_foc_get_voltage_offsets_undriven(
-		float *v0_offset,
-		float *v1_offset,
-		float *v2_offset,
-		bool is_second_motor);
+	float *v0_offset,
+	float *v1_offset,
+	float *v2_offset,
+	bool is_second_motor);
 void mcpwm_foc_get_currents_adc(
-		float *ph0,
-		float *ph1,
-		float *ph2,
-		bool is_second_motor);
+	float *ph0,
+	float *ph1,
+	float *ph2,
+	bool is_second_motor);
 float mcpwm_foc_get_ts(void);
 bool mcpwm_foc_is_using_encoder(void);
 void mcpwm_foc_get_observer_state(float *x1, float *x2);
@@ -149,13 +149,17 @@ float mcpwm_foc_get_abs_motor_current_motor(bool is_second_motor);
 float mcpwm_foc_get_abs_motor_current_filtered_motor(bool is_second_motor);
 mc_state mcpwm_foc_get_state_motor(bool is_second_motor);
 
+// Measurement mode control
+void mcpwm_foc_measure_detect_on(void);
+void mcpwm_foc_measure_detect_off(void);
+
 // Interrupt handlers
 void mcpwm_foc_tim_sample_int_handler(void);
 void mcpwm_foc_adc_int_handler(void *p, uint32_t flags);
 
 // Defines
 #ifndef MCPWM_FOC_CURRENT_SAMP_OFFSET
-#define MCPWM_FOC_CURRENT_SAMP_OFFSET				(2) // Offset from timer top for ADC samples
+#define MCPWM_FOC_CURRENT_SAMP_OFFSET (2) // Offset from timer top for ADC samples
 #endif
 
 #endif /* MCPWM_FOC_H_ */

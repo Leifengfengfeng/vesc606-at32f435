@@ -26,6 +26,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "spi_bb.h"
+#include "at32f435_437_tmr.h"
 
 typedef enum {
 	ENCODER_TYPE_NONE = 0,
@@ -86,13 +87,13 @@ typedef struct {
 	SPIDriver *spi_dev;
 	SPIConfig hw_spi_cfg;
 	uint8_t spi_af;
-	stm32_gpio_t *nss_gpio;
+	ioportid_t nss_gpio;
 	int nss_pin;
-	stm32_gpio_t *sck_gpio;
+	ioportid_t sck_gpio;
 	int sck_pin;
-	stm32_gpio_t *mosi_gpio;
+	ioportid_t mosi_gpio;
 	int mosi_pin;
-	stm32_gpio_t *miso_gpio;
+	ioportid_t miso_gpio;
 	int miso_pin;
 
 	MT6816_state state;
@@ -131,11 +132,11 @@ typedef struct {
 typedef struct {
 	uint32_t counts;
 
-	stm32_gpio_t *A_gpio; uint8_t A_pin;
-	stm32_gpio_t *B_gpio; uint8_t B_pin;
-	stm32_gpio_t *I_gpio; uint8_t I_pin;
+	ioportid_t A_gpio; uint8_t A_pin;
+	ioportid_t B_gpio; uint8_t B_pin;
+	ioportid_t I_gpio; uint8_t I_pin;
 
-	TIM_TypeDef *timer;
+	tmr_type *timer;
 	uint8_t tim_af;
 
 	uint8_t exti_portsrc;
@@ -188,9 +189,9 @@ typedef struct {
 typedef struct {
 	SerialDriver *sd;
 	uint8_t sd_af;
-	stm32_gpio_t *TX_gpio; uint8_t TX_pin;
-	stm32_gpio_t *RX_gpio; uint8_t RX_pin;
-	stm32_gpio_t *EXT_gpio; uint8_t EXT_pin;
+	ioportid_t TX_gpio; uint8_t TX_pin;
+	ioportid_t RX_gpio; uint8_t RX_pin;
+	ioportid_t EXT_gpio; uint8_t EXT_pin;
 	SerialConfig uart_param;
 	stkalign_t *thread_wa;
 	uint32_t thread_wa_size;
@@ -264,13 +265,13 @@ typedef struct {
 	SPIDriver *spi_dev;
 	SPIConfig hw_spi_cfg;
 	uint8_t spi_af;
-	stm32_gpio_t *nss_gpio;
+	ioportid_t nss_gpio;
 	int nss_pin;
-	stm32_gpio_t *sck_gpio;
+	ioportid_t sck_gpio;
 	int sck_pin;
-	stm32_gpio_t *mosi_gpio;
+	ioportid_t mosi_gpio;
 	int mosi_pin;
-	stm32_gpio_t *miso_gpio;
+	ioportid_t miso_gpio;
 	int miso_pin;
 	AS5x47U_state state;
 } AS5x47U_config_t;
@@ -290,13 +291,13 @@ typedef struct {
 	SPIDriver *spi_dev;
 	SPIConfig hw_spi_cfg;
 	uint8_t spi_af;
-	stm32_gpio_t *nss_gpio;
+	ioportid_t nss_gpio;
 	int nss_pin;
-	stm32_gpio_t *sck_gpio;
+	ioportid_t sck_gpio;
 	int sck_pin;
-	stm32_gpio_t *mosi_gpio;
+	ioportid_t mosi_gpio;
 	int mosi_pin;
-	stm32_gpio_t *miso_gpio;
+	ioportid_t miso_gpio;
 	int miso_pin;
 
 	uint32_t enc_res;

@@ -20,7 +20,8 @@
 #ifndef HW_H_
 #define HW_H_
 
-#include "stm32f4xx_conf.h"
+#include "at32f435_437.h"
+#include "at32f435_437_crm.h"
 #include HW_HEADER
 
 #ifdef HW_HAS_DRV8301
@@ -659,11 +660,11 @@
 
 #ifndef HW_ICU_TIMER
 #ifdef HW_USE_SERVO_TIM4
-#define HW_ICU_TIMER			TIM4
-#define HW_ICU_TIM_CLK_EN()		RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM4, ENABLE)
+#define HW_ICU_TIMER			TMR4
+#define HW_ICU_TIM_CLK_EN()		crm_periph_clock_enable(CRM_TMR4_PERIPH_CLOCK, TRUE)
 #else
-#define HW_ICU_TIMER			TIM3
-#define HW_ICU_TIM_CLK_EN()		RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE)
+#define HW_ICU_TIMER			TMR3
+#define HW_ICU_TIM_CLK_EN()		crm_periph_clock_enable(CRM_TMR3_PERIPH_CLOCK, TRUE)
 #endif
 #endif
 
@@ -708,19 +709,19 @@
 #endif
 
 #ifndef HW_GET_INJ_CURR1
-#define HW_GET_INJ_CURR1()		ADC_GetInjectedConversionValue(ADC1, ADC_InjectedChannel_1)
+#define HW_GET_INJ_CURR1()		adc_preempt_conversion_data_get(ADC1, ADC_PREEMPT_CHANNEL_1)
 #endif
 #ifndef HW_GET_INJ_CURR2
-#define HW_GET_INJ_CURR2()		ADC_GetInjectedConversionValue(ADC2, ADC_InjectedChannel_1)
+#define HW_GET_INJ_CURR2()		adc_preempt_conversion_data_get(ADC2, ADC_PREEMPT_CHANNEL_1)
 #endif
 #ifndef HW_GET_INJ_CURR3
-#define HW_GET_INJ_CURR3()		ADC_GetInjectedConversionValue(ADC3, ADC_InjectedChannel_1)
+#define HW_GET_INJ_CURR3()		adc_preempt_conversion_data_get(ADC3, ADC_PREEMPT_CHANNEL_1)
 #endif
 #ifndef HW_GET_INJ_CURR1_S2
-#define HW_GET_INJ_CURR1_S2()	ADC_GetInjectedConversionValue(ADC2, ADC_InjectedChannel_2)
+#define HW_GET_INJ_CURR1_S2()	adc_preempt_conversion_data_get(ADC2, ADC_PREEMPT_CHANNEL_2)
 #endif
 #ifndef HW_GET_INJ_CURR2_S2
-#define HW_GET_INJ_CURR2_S2()	ADC_GetInjectedConversionValue(ADC1, ADC_InjectedChannel_2)
+#define HW_GET_INJ_CURR2_S2()	adc_preempt_conversion_data_get(ADC1, ADC_PREEMPT_CHANNEL_2)
 #endif
 
 // Functions

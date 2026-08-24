@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file    EEPROM_Emulation/inc/eeprom.h
- * @author  MCD Application Team
+ * @author  MCD Application Team, adapted for AT32F435 by the VESC port
  * @version V1.0.0
  * @date    10-October-2011
  * @brief   This file contains all the functions prototypes for the EEPROM
@@ -25,16 +25,15 @@
 #define __EEPROM_H
 
 /* Includes ------------------------------------------------------------------*/
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_flash.h"
 #include "datatypes.h"
 
 /* Exported constants --------------------------------------------------------*/
-/* Define the size of the sectors to be used */
-#define PAGE_SIZE               (uint32_t)0x4000  /* Page size = 16KByte */
-
-/* Device voltage range supposed to be [2.7V to 3.6V], the operation will
-   be done by word  */
-#define VOLTAGE_RANGE           (uint8_t)((PWR->CSR & PWR_CSR_PVDO) ? VoltageRange_2 : VoltageRange_3)
+/* Keep the VESC logical page size while mapping each page to eight AT32
+ * 2 KiB physical erase sectors. AT32F435xG uses the 2 KiB sector geometry. */
+#define PAGE_SIZE               ((uint32_t)0x4000)
+#define AT32_FLASH_SECTOR_SIZE  ((uint32_t)0x0800)
+#define AT32_SECTORS_PER_PAGE   (PAGE_SIZE / AT32_FLASH_SECTOR_SIZE)
 
 /* EEPROM start address in Flash */
 #define EEPROM_START_ADDRESS  ((uint32_t)0x08004000) /* EEPROM emulation start address:
@@ -44,11 +43,9 @@
 /* Pages 0 and 1 base and end addresses */
 #define PAGE0_BASE_ADDRESS    ((uint32_t)(EEPROM_START_ADDRESS + 0x0000))
 #define PAGE0_END_ADDRESS     ((uint32_t)(EEPROM_START_ADDRESS + (PAGE_SIZE - 1)))
-#define PAGE0_ID              FLASH_Sector_1
 
 #define PAGE1_BASE_ADDRESS    ((uint32_t)(EEPROM_START_ADDRESS + 0x4000))
 #define PAGE1_END_ADDRESS     ((uint32_t)(EEPROM_START_ADDRESS + (2 * PAGE_SIZE - 1)))
-#define PAGE1_ID              FLASH_Sector_2
 
 /* Used Flash pages for EEPROM emulation */
 #define PAGE0                 ((uint16_t)0x0000)

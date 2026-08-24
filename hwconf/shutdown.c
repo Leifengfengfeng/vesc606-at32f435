@@ -74,7 +74,7 @@ void shutdown_hold(bool hold) {
 	m_shutdown_hold = hold;
 }
 
-void shutdown_save_and_hold(void) {
+bool do_shutdown(bool resample) {
 #ifdef USE_LISPBM
 	lispif_process_shutdown();
 #endif
@@ -85,10 +85,6 @@ void shutdown_save_and_hold(void) {
 	while (m_shutdown_hold) {
 		chThdSleepMilliseconds(5);
 	}
-}
-
-bool do_shutdown(bool resample) {
-	shutdown_save_and_hold();
 
 	bool disable_gates = true;
 	if (resample) {

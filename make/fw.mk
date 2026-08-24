@@ -3,15 +3,17 @@
 # NOTE: Can be overridden externally.
 #
 
+# This makefile has one immutable target: AT32F435RGT7 on 72_240DHP.
+# Unported STM32-era sources can remain as references but are not selectable.
+
 USE_LISPBM ?= 1
 
 # Compiler options here.
 ifeq ($(USE_OPT),)
   USE_OPT = -O2 -ggdb -fomit-frame-pointer -falign-functions=16 -std=gnu99 -D_GNU_SOURCE
-  USE_OPT += -DBOARD_OTG_NOVBUSSENS $(build_args)
+  USE_OPT += $(build_args)
   USE_OPT += -DLBM_USE_DYN_FUNS -DLBM_USE_DYN_MACROS -DLBM_USE_DYN_LOOPS -DLBM_USE_TIME_QUOTA
   USE_OPT += -DLBM_USE_ERROR_LINENO -DLBM_USE_MACRO_REST_ARGS
-#  USE_OPT += -DUSE_GC_PTR_REV
   USE_OPT += -fsingle-precision-constant -Wdouble-promotion -specs=nosys.specs
 endif
 
@@ -81,11 +83,6 @@ ifeq ($(USE_FPU),)
   USE_FPU = hard
 endif
 
-# Enable this if you really want to use the STM FWLib.
-ifeq ($(USE_FWLIB),)
-  USE_FWLIB = yes
-endif
-
 #
 # Architecture or project specific options
 ##############################################################################
@@ -96,30 +93,46 @@ endif
 
 # Imported source files and paths
 CHIBIOS = ChibiOS_3.0.5
+# The upstream halconf.h is preserved verbatim. ChibiOS smart-build reads the
+# effective AT32 frontend selection from mcuconf.h instead of parsing upstream
+# defaults that are overridden there.
+HALCONF_FILE = mcuconf.h
 # Startup files
-include $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/mk/startup_stm32f4xx.mk
+include $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/mk/startup_at32f435_437.mk
 # HAL-OSAL files
 include $(CHIBIOS)/os/hal/hal.mk
-include $(CHIBIOS)/os/hal/ports/STM32/STM32F4xx/platform.mk
+include $(CHIBIOS)/os/hal/ports/AT32/AT32F435_437/platform.mk
 include $(CHIBIOS)/os/hal/osal/rt/osal.mk
 # RTOS files
 include $(CHIBIOS)/os/rt/rt.mk
 include $(CHIBIOS)/os/rt/ports/ARMCMx/compilers/GCC/mk/port_v7m.mk
-# Other files
-include hwconf/hwconf.mk
+# Vendor library declarations. The native VESC drivers now use the complete
+# AT32 peripheral library (I2C/SPI/SCFG/EXINT included), so compile the full
+# vendor source list rather than the early bring-up whitelist.
+include $(CHIBIOS)/ext/stdperiph_at32f435/at32lib.mk
 include applications/applications.mk
 include libcanard/canard.mk
-include imu/imu.mk
-include blackmagic/blackmagic.mk
 include encoder/encoder.mk
+include imu/imu.mk
 
 ifeq ($(USE_LISPBM),1)
   include lispBM/lispbm.mk
   USE_OPT += -DUSE_LISPBM
 endif
 
+# AT32F435 USB device middleware supplied by Firmware Library V2.2.6.
+AT32FWLIB = AT32F435_437_Firmware_Library_V2.2.6
+AT32USBD = $(AT32FWLIB)/middlewares/usb_drivers
+AT32CDC = $(AT32FWLIB)/middlewares/usbd_class/cdc
+AT32USBDEVSRC = $(AT32USBD)/src/usb_core.c \
+                $(AT32USBD)/src/usbd_core.c \
+                $(AT32USBD)/src/usbd_int.c \
+                $(AT32USBD)/src/usbd_sdr.c \
+                $(AT32CDC)/cdc_class.c \
+                $(AT32CDC)/cdc_desc.c
+
 # Define linker script file here
-LDSCRIPT= ld_eeprom_emu.ld
+LDSCRIPT = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/ld/AT32F435xG.ld
 
 # C sources that can be compiled in ARM or THUMB mode depending on the global
 # setting.
@@ -129,25 +142,57 @@ CSRC = $(STARTUPSRC) \
        $(OSALSRC) \
        $(HALSRC) \
        $(PLATFORMSRC) \
-       $(CHIBIOS)/os/hal/lib/streams/chprintf.c \
-       $(CHIBIOS)/os/various/syscalls.c \
+       $(AT32SRC) \
+       $(AT32USBDEVSRC) \
        main.c \
-       irq_handlers.c \
-       terminal.c \
-       conf_general.c \
-       timeout.c \
        flash_helper.c \
-       confgenerator.c \
-       bms.c \
+       conf_general.c \
        events.c \
-       $(HWSRC) \
+       timeout.c \
+       terminal.c \
+       bms.c \
+       confgenerator.c \
+       conf_custom.c \
+       util/lzo/minilzo.c \
        $(APPSRC) \
        $(CANARDSRC) \
+       hwconf/shutdown.c \
+       driver/timer.c \
+       driver/eeprom.c \
+       driver/i2c_bb.c \
+       driver/ledpwm.c \
+       driver/servo_dec.c \
+       driver/spi_bb.c \
+       driver/pwm_servo.c \
+       driver/lora/SX1278.c \
+       driver/lora/lora.c \
+       driver/lora/SX1278_hw.c \
+       driver/nrf/spi_sw.c \
+       driver/nrf/rf.c \
+       driver/nrf/rfhelp.c \
+       driver/nrf/nrf_driver.c \
        $(IMUSRC) \
-       $(BLACKMAGICSRC) \
-       qmlui/qmlui.c \
+       motor/foc_math.c \
+       motor/mc_interface.c \
+       motor/mcpwm.c \
+       motor/mcpwm_foc.c \
+       motor/virtual_motor.c \
        $(ENCSRC) \
-       conf_custom.c
+       hwconf/hw.c \
+       hwconf/72_240DHP/board_at32f435.c \
+       comm/comm_usb_serial.c \
+       comm/comm_usb.c \
+       comm/comm_can.c \
+       comm/commands.c \
+       comm/log.c \
+       comm/packet.c \
+       util/buffer.c \
+       util/digital_filter.c \
+       util/mempools.c \
+       util/crc.c \
+       util/utils_math.c \
+       util/utils_sys.c \
+       util/worker.c
 
 ifeq ($(USE_LISPBM),1)
   CSRC += $(LISPBMSRC)
@@ -180,31 +225,16 @@ TCPPSRC =
 # List ASM source files here
 ASMSRC = $(STARTUPASM) $(PORTASM) $(OSALASM)
 
-INCDIR = $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
-         $(HALINC) $(PLATFORMINC) \
-         $(CHIBIOS)/os/various \
-         $(CHIBIOS)/os/hal/lib/streams \
-         $(HWINC) \
-         $(APPINC) \
-         $(CANARDINC) \
-         $(IMUINC) \
-         $(BLACKMAGICINC) \
-         qmlui \
-         qmlui/hw \
-         qmlui/app \
-         $(ENCINC)
-
-include comm/comm.mk
-include motor/motor.mk
-include util/util.mk
-include driver/driver.mk
+INCDIR = . hwconf/72_240DHP hwconf \
+         $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
+         $(HALINC) $(PLATFORMINC) $(AT32INC) \
+         $(AT32USBD)/inc $(AT32CDC) \
+         applications comm comm/at32_usb driver driver/lora driver/nrf encoder \
+         $(CANARDINC) $(IMUINC) motor util \
+         util/lzo qmlui blackmagic
 
 ifeq ($(USE_LISPBM),1)
   INCDIR += $(LISPBMINC)
-endif
-
-ifdef app_custom_mkfile
-include $(app_custom_mkfile)
 endif
 
 #
@@ -254,10 +284,14 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 
 # List all user C define here, like -D_DEBUG=1
-UDEFS =
+UDEFS = -DAT32F435RGT7 -DHEXT_VALUE=8000000U \
+        -DUSE_STDPERIPH_DRIVER \
+        -DHW_SOURCE=\"hwconf/72_240DHP/hw_72_240DHP.c\" \
+        -DHW_HEADER=\"hw_72_240DHP.h\" \
+        -DGIT_COMMIT_HASH=\"at32f435-port\"
 
 # Define ASM defines here
-UADEFS =
+UADEFS = -DAT32F435RGT7
 
 # List all user directories here
 UINCDIR =
@@ -271,13 +305,6 @@ ULIBS = -lm
 #
 # End of user defines
 ##############################################################################
-
-ifeq ($(USE_FWLIB),yes)
-  include $(CHIBIOS)/ext/stdperiph_stm32f4/stm32lib.mk
-  CSRC += $(STM32SRC)
-  INCDIR += $(STM32INC)
-  USE_OPT += -DUSE_STDPERIPH_DRIVER
-endif
 
 RULESPATH = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC
 include $(RULESPATH)/rules.mk

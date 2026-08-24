@@ -239,7 +239,16 @@ ifneq ("$(ARM_SDK_PREFIX)","")
   ARM_GCC_VERSION := $(shell $(ARM_SDK_PREFIX)gcc -dumpversion)
 endif
 
-# Get the git branch name, commit hash, and clean/dirty state
-GIT_BRANCH_NAME := $(shell git rev-parse --abbrev-ref HEAD)
-GIT_COMMIT_HASH := $(shell git rev-parse HEAD)
-GIT_DIRTY_LABEL := $(shell git diff --quiet || echo -dirty)
+# Get the git branch name, commit hash, and clean/dirty state. Release source
+# archives do not necessarily contain .git, so keep those builds quiet and
+# give the firmware metadata explicit fallback values.
+GIT_WORK_TREE := $(shell git rev-parse --is-inside-work-tree 2>/dev/null)
+ifeq ($(GIT_WORK_TREE),true)
+  GIT_BRANCH_NAME := $(shell git rev-parse --abbrev-ref HEAD)
+  GIT_COMMIT_HASH := $(shell git rev-parse HEAD)
+  GIT_DIRTY_LABEL := $(shell git diff --quiet || echo -dirty)
+else
+  GIT_BRANCH_NAME := source-archive
+  GIT_COMMIT_HASH := unknown
+  GIT_DIRTY_LABEL :=
+endif

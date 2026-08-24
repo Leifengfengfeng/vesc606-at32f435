@@ -17,3 +17,8 @@ workspace.code-workspace
 *.pro.shared
 
 .vscode
+
+# AT32 local reference files
+AT32F435_437_Firmware_Library_V2.2.6/
+documentation/reference/stm32f405/
+debug.log

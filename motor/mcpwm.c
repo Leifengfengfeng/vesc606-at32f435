@@ -19,7 +19,11 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
+#include "at32f435_437_adc.h"
+#include "at32f435_437_crm.h"
+#include "at32f435_437_dma.h"
+#include "at32f435_437_tmr.h"
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
@@ -156,9 +160,18 @@ static void set_switching_frequency(float frequency);
 static void do_dc_cal(void);
 static void pll_run(float phase, float dt, volatile float *phase_var,
 		volatile float *speed_var);
+static bool adc_wait_ready(adc_type *adc);
+static bool adc_calibrate(adc_type *adc);
+static void phase_output_config(tmr_channel_select_type channel,
+		tmr_output_control_mode_type mode, confirm_state highside,
+		confirm_state lowside);
 
 // Defines
 #define IS_DETECTING()			(state == MC_STATE_DETECTING)
+#define MCPWM_PWM_PIN_MODE (PAL_AT32_MODE_MUX | PAL_AT32_OTYPE_PUSHPULL | \
+	PAL_AT32_DRIVE_STRONGER | PAL_AT32_PULL_NONE | PAL_AT32_MUX(1U))
+#define MCPWM_ADC_CAL_TIMEOUT 2880000U
+#define MCPWM_ADC_IRQ_PRIORITY 5U
 
 // Threads
 static THD_WORKING_AREA(timer_thread_wa, 512);
@@ -168,14 +181,48 @@ static THD_FUNCTION(rpm_thread, arg);
 static volatile bool timer_thd_stop;
 static volatile bool rpm_thd_stop;
 
+static bool adc_wait_ready(adc_type *adc) {
+	uint32_t timeout = MCPWM_ADC_CAL_TIMEOUT;
+
+	while ((adc_flag_get(adc, ADC_RDY_FLAG) == RESET) && (timeout > 0U)) {
+		timeout--;
+	}
+
+	return timeout > 0U;
+}
+
+static bool adc_calibrate(adc_type *adc) {
+	uint32_t timeout = MCPWM_ADC_CAL_TIMEOUT;
+
+	adc_calibration_init(adc);
+	while (adc_calibration_init_status_get(adc) && (timeout > 0U)) {
+		timeout--;
+	}
+	if (timeout == 0U) {
+		return false;
+	}
+
+	timeout = MCPWM_ADC_CAL_TIMEOUT;
+	adc_calibration_start(adc);
+	while (adc_calibration_status_get(adc) && (timeout > 0U)) {
+		timeout--;
+	}
+
+	return timeout > 0U;
+}
+
+static void phase_output_config(tmr_channel_select_type channel,
+		tmr_output_control_mode_type mode, confirm_state highside,
+		confirm_state lowside) {
+	tmr_output_channel_mode_select(TMR1, channel, mode);
+	tmr_channel_enable(TMR1, channel, highside);
+	tmr_channel_enable(TMR1, (tmr_channel_select_type)(channel + 1), lowside);
+}
+
 void mcpwm_init(volatile mc_configuration *configuration) {
 	utils_sys_lock_cnt();
 
 	init_done= false;
-
-	TIM_TimeBaseInitTypeDef  TIM_TimeBaseStructure;
-	TIM_OCInitTypeDef  TIM_OCInitStructure;
-	TIM_BDTRInitTypeDef TIM_BDTRInitStructure;
 
 	conf = configuration;
 
@@ -226,201 +273,219 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	// Create current FIR filter
 	filter_create_fir_lowpass((float*)current_fir_coeffs, CURR_FIR_FCUT, CURR_FIR_TAPS_BITS, 1);
 
-	TIM_DeInit(TIM1);
-	TIM_DeInit(TIM8);
-	TIM1->CNT = 0;
-	TIM8->CNT = 0;
+	/* AT32F435 implementation of the original TIM1/TIM8, ADC and DMA
+	 * topology. The control algorithm and its sampling points are unchanged. */
+	tmr_output_config_type pwm_output;
+	tmr_output_config_type sample_output;
+	tmr_brkdt_config_type brkdt;
+	adc_common_config_type adc_common;
+	adc_base_config_type adc_base;
+	dma_init_type dma;
+	const uint32_t initial_top = SYSTEM_CORE_CLOCK / (uint32_t)switching_frequency_now;
 
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE);
+	/* Keep all bridge outputs disconnected while the advanced timer is reset. */
+	palSetPadMode(GPIOA, 8U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOA, 9U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOA, 10U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 13U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 14U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 15U, PAL_MODE_INPUT);
 
-	TIM_TimeBaseStructure.TIM_Prescaler = 0;
-	TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
-	TIM_TimeBaseStructure.TIM_Period = SYSTEM_CORE_CLOCK / (int)switching_frequency_now;
-	TIM_TimeBaseStructure.TIM_ClockDivision = 0;
-	TIM_TimeBaseStructure.TIM_RepetitionCounter = 0;
+	crm_periph_clock_enable(CRM_TMR1_PERIPH_CLOCK, TRUE);
+	crm_periph_clock_enable(CRM_TMR8_PERIPH_CLOCK, TRUE);
+	crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK, TRUE);
+	crm_periph_clock_enable(CRM_ADC1_PERIPH_CLOCK, TRUE);
+	crm_periph_clock_enable(CRM_ADC2_PERIPH_CLOCK, TRUE);
+	crm_periph_clock_enable(CRM_ADC3_PERIPH_CLOCK, TRUE);
+	tmr_reset(TMR1);
+	tmr_reset(TMR8);
+	adc_reset();
 
-	TIM_TimeBaseInit(TIM1, &TIM_TimeBaseStructure);
-
-	// Channel 1, 2 and 3 Configuration in PWM mode
-	TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
-	TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
-	TIM_OCInitStructure.TIM_OutputNState = TIM_OutputNState_Enable;
-	TIM_OCInitStructure.TIM_Pulse = TIM1->ARR / 2;
-
+	/* TMR1: the original six-step bridge PWM timer. */
+	tmr_base_init(TMR1, initial_top, 0U);
+	tmr_cnt_dir_set(TMR1, TMR_COUNT_UP);
+	tmr_repetition_counter_set(TMR1, 0U);
+	tmr_output_default_para_init(&pwm_output);
+	pwm_output.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
+	pwm_output.oc_output_state = TRUE;
+	pwm_output.occ_output_state = TRUE;
 #ifndef INVERTED_TOP_DRIVER_INPUT
-	TIM_OCInitStructure.TIM_OCPolarity = TIM_OCPolarity_High; // gpio high = top fets on
+	pwm_output.oc_polarity = TMR_OUTPUT_ACTIVE_HIGH;
 #else
-	TIM_OCInitStructure.TIM_OCPolarity = TIM_OCPolarity_Low;
+	pwm_output.oc_polarity = TMR_OUTPUT_ACTIVE_LOW;
 #endif
-	TIM_OCInitStructure.TIM_OCIdleState = TIM_OCIdleState_Set;
-
 #ifndef INVERTED_BOTTOM_DRIVER_INPUT
-	TIM_OCInitStructure.TIM_OCNPolarity = TIM_OCNPolarity_High;  // gpio high = bottom fets on
+	pwm_output.occ_polarity = TMR_OUTPUT_ACTIVE_HIGH;
 #else
-	TIM_OCInitStructure.TIM_OCNPolarity = TIM_OCNPolarity_Low;
+	pwm_output.occ_polarity = TMR_OUTPUT_ACTIVE_LOW;
 #endif
-	TIM_OCInitStructure.TIM_OCNIdleState = TIM_OCNIdleState_Set;
+	pwm_output.oc_idle_state = TRUE;
+	pwm_output.occ_idle_state = TRUE;
+	tmr_output_channel_config(TMR1, TMR_SELECT_CHANNEL_1, &pwm_output);
+	tmr_output_channel_config(TMR1, TMR_SELECT_CHANNEL_2, &pwm_output);
+	tmr_output_channel_config(TMR1, TMR_SELECT_CHANNEL_3, &pwm_output);
+	pwm_output.occ_output_state = FALSE;
+	tmr_output_channel_config(TMR1, TMR_SELECT_CHANNEL_4, &pwm_output);
+	for (tmr_channel_select_type channel = TMR_SELECT_CHANNEL_1;
+			channel <= TMR_SELECT_CHANNEL_4; channel = (tmr_channel_select_type)(channel + 2)) {
+		tmr_channel_value_set(TMR1, channel, initial_top / 2U);
+		tmr_output_channel_buffer_enable(TMR1, channel, TRUE);
+	}
+	tmr_channel_buffer_enable(TMR1, TRUE);
+	tmr_period_buffer_enable(TMR1, TRUE);
 
-	TIM_OC1Init(TIM1, &TIM_OCInitStructure);
-	TIM_OC2Init(TIM1, &TIM_OCInitStructure);
-	TIM_OC3Init(TIM1, &TIM_OCInitStructure);
-	TIM_OC4Init(TIM1, &TIM_OCInitStructure);
+	tmr_brkdt_default_para_init(&brkdt);
+	brkdt.deadtime = conf_general_calculate_deadtime(HW_DEAD_TIME_NSEC, SYSTEM_CORE_CLOCK);
+	brkdt.auto_output_enable = FALSE;
+	brkdt.fcsoen_state = TRUE;
+	brkdt.fcsodis_state = TRUE;
+	brkdt.wp_level = TMR_WP_OFF;
+	brkdt.brk_enable = FALSE;
+	brkdt.brk_polarity = TMR_BRK_INPUT_ACTIVE_HIGH;
+	tmr_brkdt_config(TMR1, &brkdt);
 
-	TIM_OC1PreloadConfig(TIM1, TIM_OCPreload_Enable);
-	TIM_OC2PreloadConfig(TIM1, TIM_OCPreload_Enable);
-	TIM_OC3PreloadConfig(TIM1, TIM_OCPreload_Enable);
-	TIM_OC4PreloadConfig(TIM1, TIM_OCPreload_Enable);
+	/* TMR8 retains the three independent ADC sampling compare events. */
+	tmr_base_init(TMR8, 0xFFFFU, 0U);
+	tmr_cnt_dir_set(TMR8, TMR_COUNT_UP);
+	tmr_repetition_counter_set(TMR8, 0U);
+	tmr_output_default_para_init(&sample_output);
+	sample_output.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
+	sample_output.oc_output_state = TRUE;
+	sample_output.occ_output_state = FALSE;
+	sample_output.oc_polarity = TMR_OUTPUT_ACTIVE_HIGH;
+	sample_output.oc_idle_state = TRUE;
+	tmr_output_channel_config(TMR8, TMR_SELECT_CHANNEL_1, &sample_output);
+	tmr_output_channel_config(TMR8, TMR_SELECT_CHANNEL_2, &sample_output);
+	tmr_output_channel_config(TMR8, TMR_SELECT_CHANNEL_3, &sample_output);
+	tmr_channel_value_set(TMR8, TMR_SELECT_CHANNEL_1, 500U);
+	tmr_channel_value_set(TMR8, TMR_SELECT_CHANNEL_2, 500U);
+	tmr_channel_value_set(TMR8, TMR_SELECT_CHANNEL_3, 500U);
+	tmr_output_channel_buffer_enable(TMR8, TMR_SELECT_CHANNEL_1, TRUE);
+	tmr_output_channel_buffer_enable(TMR8, TMR_SELECT_CHANNEL_2, TRUE);
+	tmr_output_channel_buffer_enable(TMR8, TMR_SELECT_CHANNEL_3, TRUE);
+	tmr_channel_buffer_enable(TMR8, TRUE);
+	tmr_period_buffer_enable(TMR8, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_1, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_2, TRUE);
+	tmr_channel_enable(TMR8, TMR_SELECT_CHANNEL_3, TRUE);
 
-	// Automatic Output enable, Break, dead time and lock configuration
-	TIM_BDTRInitStructure.TIM_OSSRState = TIM_OSSRState_Enable;
-	TIM_BDTRInitStructure.TIM_OSSIState = TIM_OSSIState_Enable;
-	TIM_BDTRInitStructure.TIM_LOCKLevel = TIM_LOCKLevel_OFF;
-	TIM_BDTRInitStructure.TIM_DeadTime = conf_general_calculate_deadtime(HW_DEAD_TIME_NSEC, SYSTEM_CORE_CLOCK);
-	TIM_BDTRInitStructure.TIM_Break = TIM_Break_Disable;
-	TIM_BDTRInitStructure.TIM_BreakPolarity = TIM_BreakPolarity_High;
-	TIM_BDTRInitStructure.TIM_AutomaticOutput = TIM_AutomaticOutput_Disable;
+	/* TMR1 overflow resets TMR8 exactly as TIM1/TIM8 did upstream. */
+	tmr_primary_mode_select(TMR1, TMR_PRIMARY_SEL_OVERFLOW);
+	tmr_sub_sync_mode_set(TMR1, TRUE);
+	tmr_trigger_input_select(TMR8, TMR_SUB_INPUT_SEL_IS0);
+	tmr_sub_mode_select(TMR8, TMR_SUB_RESET_MODE);
+	tmr_counter_value_set(TMR1, 0U);
+	tmr_counter_value_set(TMR8, 0U);
+	tmr_event_sw_trigger(TMR1, TMR_OVERFLOW_SWTRIG);
+	tmr_event_sw_trigger(TMR8, TMR_OVERFLOW_SWTRIG);
 
-	TIM_BDTRConfig(TIM1, &TIM_BDTRInitStructure);
-	TIM_CCPreloadControl(TIM1, ENABLE);
-	TIM_ARRPreloadConfig(TIM1, ENABLE);
+	/* DMA1 channel 1 reads the AT32 common triple-ADC data register. */
+	dma_reset(DMA1_CHANNEL1);
+	dma_default_para_init(&dma);
+	dma.buffer_size = HW_ADC_CHANNELS;
+	dma.direction = DMA_DIR_PERIPHERAL_TO_MEMORY;
+	dma.memory_base_addr = (uint32_t)&ADC_Value[0];
+	dma.memory_data_width = DMA_MEMORY_DATA_WIDTH_HALFWORD;
+	dma.memory_inc_enable = TRUE;
+	dma.peripheral_base_addr = (uint32_t)&ADCCOM->codt;
+	dma.peripheral_data_width = DMA_PERIPHERAL_DATA_WIDTH_HALFWORD;
+	dma.peripheral_inc_enable = FALSE;
+	dma.priority = DMA_PRIORITY_HIGH;
+	dma.loop_mode_enable = TRUE;
+	dma_init(DMA1_CHANNEL1, &dma);
+	dmamux_enable(DMA1, TRUE);
+	dmamux_init(DMA1MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC1);
+	dma_flag_clear(DMA1_GL1_FLAG);
+	dma_interrupt_enable(DMA1_CHANNEL1, DMA_FDT_INT, TRUE);
+	dma_interrupt_enable(DMA1_CHANNEL1, DMA_DTERR_INT, TRUE);
 
-	ADC_CommonInitTypeDef ADC_CommonInitStructure;
-	DMA_InitTypeDef DMA_InitStructure;
-	ADC_InitTypeDef ADC_InitStructure;
+	adc_common_default_para_init(&adc_common);
+	adc_common.combine_mode = ADC_ORDINARY_SMLT_ONLY_TWOSLAVE_MODE;
+	adc_common.div = ADC_HCLK_DIV_4;
+	adc_common.common_dma_mode = ADC_COMMON_DMAMODE_1;
+	adc_common.common_dma_request_repeat_state = TRUE;
+	adc_common.sampling_interval = ADC_SAMPLING_INTERVAL_5CYCLES;
+	adc_common.tempervintrv_state = TRUE;
+	adc_common.vbat_state = FALSE;
+	adc_common_config(&adc_common);
 
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2 | RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOC, ENABLE);
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_ADC1 | RCC_APB2Periph_ADC2 | RCC_APB2Periph_ADC3, ENABLE);
-
-	dmaStreamAllocate(STM32_DMA_STREAM(STM32_DMA_STREAM_ID(2, 4)),
-			5,
-			(stm32_dmaisr_t)mcpwm_adc_int_handler,
-			(void *)0);
-
-	// DMA for the ADC
-	DMA_InitStructure.DMA_Channel = DMA_Channel_0;
-	DMA_InitStructure.DMA_Memory0BaseAddr = (uint32_t)&ADC_Value;
-	DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t)&ADC->CDR;
-	DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralToMemory;
-	DMA_InitStructure.DMA_BufferSize = HW_ADC_CHANNELS;
-	DMA_InitStructure.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
-	DMA_InitStructure.DMA_MemoryInc = DMA_MemoryInc_Enable;
-	DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_HalfWord;
-	DMA_InitStructure.DMA_MemoryDataSize = DMA_MemoryDataSize_HalfWord;
-	DMA_InitStructure.DMA_Mode = DMA_Mode_Circular;
-	DMA_InitStructure.DMA_Priority = DMA_Priority_High;
-	DMA_InitStructure.DMA_FIFOMode = DMA_FIFOMode_Disable;
-	DMA_InitStructure.DMA_FIFOThreshold = DMA_FIFOThreshold_1QuarterFull;
-	DMA_InitStructure.DMA_MemoryBurst = DMA_MemoryBurst_Single;
-	DMA_InitStructure.DMA_PeripheralBurst = DMA_PeripheralBurst_Single;
-	DMA_Init(DMA2_Stream4, &DMA_InitStructure);
-
-	DMA_Cmd(DMA2_Stream4, ENABLE);
-
-	DMA_ITConfig(DMA2_Stream4, DMA_IT_TC, ENABLE);
-
-	// ADC Common Init
-	// Note that the ADC is running at 42MHz, which is higher than the
-	// specified 36MHz in the data sheet, but it works.
-	ADC_CommonInitStructure.ADC_Mode = ADC_TripleMode_RegSimult;
-	ADC_CommonInitStructure.ADC_Prescaler = ADC_Prescaler_Div2;
-	ADC_CommonInitStructure.ADC_DMAAccessMode = ADC_DMAAccessMode_1;
-	ADC_CommonInitStructure.ADC_TwoSamplingDelay = ADC_TwoSamplingDelay_5Cycles;
-	ADC_CommonInit(&ADC_CommonInitStructure);
-
-	// Channel-specific settings
-	ADC_InitStructure.ADC_Resolution = ADC_Resolution_12b;
-	ADC_InitStructure.ADC_ScanConvMode = ENABLE;
-	ADC_InitStructure.ADC_ContinuousConvMode = DISABLE;
-	ADC_InitStructure.ADC_ExternalTrigConvEdge = ADC_ExternalTrigConvEdge_Falling;
-	ADC_InitStructure.ADC_ExternalTrigConv = ADC_ExternalTrigConv_T8_CC1;
-	ADC_InitStructure.ADC_DataAlign = ADC_DataAlign_Right;
-	ADC_InitStructure.ADC_NbrOfConversion = HW_ADC_NBR_CONV;
-
-	ADC_Init(ADC1, &ADC_InitStructure);
-	ADC_InitStructure.ADC_ExternalTrigConvEdge = ADC_ExternalTrigConvEdge_None;
-	ADC_InitStructure.ADC_ExternalTrigConv = 0;
-	ADC_Init(ADC2, &ADC_InitStructure);
-	ADC_Init(ADC3, &ADC_InitStructure);
-
-	ADC_TempSensorVrefintCmd(ENABLE);
-
-	// Enable DMA request after last transfer (Multi-ADC mode)
-	ADC_MultiModeDMARequestAfterLastTransferCmd(ENABLE);
-
-	// Injected channels for current measurement at end of cycle
-	ADC_ExternalTrigInjectedConvConfig(ADC1, ADC_ExternalTrigInjecConv_T1_CC4);
-	ADC_ExternalTrigInjectedConvConfig(ADC2, ADC_ExternalTrigInjecConv_T8_CC2);
+	adc_base_default_para_init(&adc_base);
+	adc_base.sequence_mode = TRUE;
+	adc_base.repeat_mode = FALSE;
+	adc_base.data_align = ADC_RIGHT_ALIGNMENT;
+	adc_base.ordinary_channel_length = HW_ADC_NBR_CONV;
+	adc_base_config(ADC1, &adc_base);
+	adc_base_config(ADC2, &adc_base);
+	adc_base_config(ADC3, &adc_base);
+	adc_resolution_set(ADC1, ADC_RESOLUTION_12B);
+	adc_resolution_set(ADC2, ADC_RESOLUTION_12B);
+	adc_resolution_set(ADC3, ADC_RESOLUTION_12B);
+	adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_TMR8CH1,
+		ADC_ORDINARY_TRIG_EDGE_FALLING);
+	adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_TMR8CH1,
+		ADC_ORDINARY_TRIG_EDGE_NONE);
+	adc_ordinary_conversion_trigger_set(ADC3, ADC_ORDINARY_TRIG_TMR8CH1,
+		ADC_ORDINARY_TRIG_EDGE_NONE);
+	adc_preempt_conversion_trigger_set(ADC1, ADC_PREEMPT_TRIG_TMR1CH4,
+		ADC_PREEMPT_TRIG_EDGE_FALLING);
+	adc_preempt_conversion_trigger_set(ADC2, ADC_PREEMPT_TRIG_TMR8CH2,
+		ADC_PREEMPT_TRIG_EDGE_FALLING);
 #ifdef HW_HAS_3_SHUNTS
-	ADC_ExternalTrigInjectedConvConfig(ADC3, ADC_ExternalTrigInjecConv_T8_CC3);
+	adc_preempt_conversion_trigger_set(ADC3, ADC_PREEMPT_TRIG_TMR8CH3,
+		ADC_PREEMPT_TRIG_EDGE_FALLING);
+#else
+	adc_preempt_conversion_trigger_set(ADC3, ADC_PREEMPT_TRIG_TMR8CH3,
+		ADC_PREEMPT_TRIG_EDGE_NONE);
 #endif
-	ADC_ExternalTrigInjectedConvEdgeConfig(ADC1, ADC_ExternalTrigInjecConvEdge_Falling);
-	ADC_ExternalTrigInjectedConvEdgeConfig(ADC2, ADC_ExternalTrigInjecConvEdge_Falling);
-#ifdef HW_HAS_3_SHUNTS
-	ADC_ExternalTrigInjectedConvEdgeConfig(ADC3, ADC_ExternalTrigInjecConvEdge_Falling);
-#endif
-	ADC_InjectedSequencerLengthConfig(ADC1, HW_ADC_INJ_CHANNELS);
-	ADC_InjectedSequencerLengthConfig(ADC2, HW_ADC_INJ_CHANNELS);
-#ifdef HW_HAS_3_SHUNTS
-	ADC_InjectedSequencerLengthConfig(ADC3, HW_ADC_INJ_CHANNELS);
-#endif
-
+	adc_dma_mode_enable(ADC1, FALSE);
+	adc_dma_mode_enable(ADC2, FALSE);
+	adc_dma_mode_enable(ADC3, FALSE);
+	adc_dma_request_repeat_enable(ADC1, FALSE);
+	adc_dma_request_repeat_enable(ADC2, FALSE);
+	adc_dma_request_repeat_enable(ADC3, FALSE);
 	hw_setup_adc_channels();
+	adc_interrupt_enable(ADC1, ADC_PCCE_INT, TRUE);
+	adc_interrupt_enable(ADC1, ADC_OCCO_INT, TRUE);
+	adc_interrupt_enable(ADC2, ADC_OCCO_INT, TRUE);
+	adc_interrupt_enable(ADC3, ADC_OCCO_INT, TRUE);
 
-	ADC_ITConfig(ADC1, ADC_IT_JEOC, ENABLE);
-	nvicEnableVector(ADC_IRQn, 6);
+	adc_enable(ADC1, TRUE);
+	adc_enable(ADC2, TRUE);
+	adc_enable(ADC3, TRUE);
+	if (!adc_wait_ready(ADC1) || !adc_wait_ready(ADC2) ||
+			!adc_wait_ready(ADC3) || !adc_calibrate(ADC1) ||
+			!adc_calibrate(ADC2) || !adc_calibrate(ADC3)) {
+		adc_enable(ADC1, FALSE);
+		adc_enable(ADC2, FALSE);
+		adc_enable(ADC3, FALSE);
+		utils_sys_unlock_cnt();
+		return;
+	}
+	adc_flag_clear(ADC1, ADC_PCCE_FLAG | ADC_OCCO_FLAG);
+	adc_flag_clear(ADC2, ADC_OCCO_FLAG);
+	adc_flag_clear(ADC3, ADC_OCCO_FLAG);
+	dma_flag_clear(DMA1_GL1_FLAG);
+	nvicEnableVector((uint32_t)DMA1_Channel1_IRQn, MCPWM_ADC_IRQ_PRIORITY);
+	nvicEnableVector((uint32_t)ADC1_2_3_IRQn, MCPWM_ADC_IRQ_PRIORITY + 1U);
+	dma_channel_enable(DMA1_CHANNEL1, TRUE);
 
-	ADC_Cmd(ADC1, ENABLE);
-	ADC_Cmd(ADC2, ENABLE);
-	ADC_Cmd(ADC3, ENABLE);
-
-	// Timer8 for ADC sampling
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM8, ENABLE);
-
-	TIM_TimeBaseStructure.TIM_Prescaler = 0;
-	TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
-	TIM_TimeBaseStructure.TIM_Period = 0xFFFF;
-	TIM_TimeBaseStructure.TIM_ClockDivision = 0;
-	TIM_TimeBaseStructure.TIM_RepetitionCounter = 0;
-	TIM_TimeBaseInit(TIM8, &TIM_TimeBaseStructure);
-
-	TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
-	TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
-	TIM_OCInitStructure.TIM_Pulse = 500;
-	TIM_OCInitStructure.TIM_OCPolarity = TIM_OCPolarity_High;
-	TIM_OCInitStructure.TIM_OCNPolarity = TIM_OCNPolarity_High;
-	TIM_OCInitStructure.TIM_OCIdleState = TIM_OCIdleState_Set;
-	TIM_OCInitStructure.TIM_OCNIdleState = TIM_OCNIdleState_Set;
-	TIM_OC1Init(TIM8, &TIM_OCInitStructure);
-	TIM_OC1PreloadConfig(TIM8, TIM_OCPreload_Enable);
-	TIM_OC2Init(TIM8, &TIM_OCInitStructure);
-	TIM_OC2PreloadConfig(TIM8, TIM_OCPreload_Enable);
-	TIM_OC3Init(TIM8, &TIM_OCInitStructure);
-	TIM_OC3PreloadConfig(TIM8, TIM_OCPreload_Enable);
-
-	TIM_ARRPreloadConfig(TIM8, ENABLE);
-	TIM_CCPreloadControl(TIM8, ENABLE);
-
-	// PWM outputs have to be enabled in order to trigger ADC on CCx
-	TIM_CtrlPWMOutputs(TIM8, ENABLE);
-
-	// TIM1 Master and TIM8 slave
-	TIM_SelectOutputTrigger(TIM1, TIM_TRGOSource_Update);
-	TIM_SelectMasterSlaveMode(TIM1, TIM_MasterSlaveMode_Enable);
-	TIM_SelectInputTrigger(TIM8, TIM_TS_ITR0);
-	TIM_SelectSlaveMode(TIM8, TIM_SlaveMode_Reset);
-
-	// Enable TIM1 and TIM8
-	TIM_Cmd(TIM1, ENABLE);
-	TIM_Cmd(TIM8, ENABLE);
-
-	// Main Output Enable
-	TIM_CtrlPWMOutputs(TIM1, ENABLE);
+	/* Force the safe bridge state before reconnecting timer outputs to GPIO. */
+	stop_pwm_hw();
+	tmr_output_enable(TMR1, TRUE);
+	tmr_output_enable(TMR8, TRUE);
+	tmr_counter_enable(TMR1, TRUE);
+	tmr_counter_enable(TMR8, TRUE);
+	palSetPadMode(GPIOA, 8U, MCPWM_PWM_PIN_MODE);
+	palSetPadMode(GPIOA, 9U, MCPWM_PWM_PIN_MODE);
+	palSetPadMode(GPIOA, 10U, MCPWM_PWM_PIN_MODE);
+	palSetPadMode(GPIOB, 13U, MCPWM_PWM_PIN_MODE);
+	palSetPadMode(GPIOB, 14U, MCPWM_PWM_PIN_MODE);
+	palSetPadMode(GPIOB, 15U, MCPWM_PWM_PIN_MODE);
 
 	// ADC sampling locations
-	stop_pwm_hw();
 	mc_timer_struct timer_tmp;
-	timer_tmp.top = TIM1->ARR;
-	timer_tmp.duty = TIM1->ARR / 2;
+	timer_tmp.top = TMR1->pr;
+	timer_tmp.duty = TMR1->pr / 2U;
 	update_adc_sample_pos(&timer_tmp);
 	set_next_timer_settings(&timer_tmp);
 
@@ -465,12 +530,29 @@ void mcpwm_deinit(void) {
 		chThdSleepMilliseconds(1);
 	}
 
-	TIM_DeInit(TIM1);
-	TIM_DeInit(TIM8);
-	ADC_DeInit();
-	DMA_DeInit(DMA2_Stream4);
-	nvicDisableVector(ADC_IRQn);
-	dmaStreamRelease(STM32_DMA_STREAM(STM32_DMA_STREAM_ID(2, 4)));
+	nvicDisableVector((uint32_t)DMA1_Channel1_IRQn);
+	nvicDisableVector((uint32_t)ADC1_2_3_IRQn);
+	dma_channel_enable(DMA1_CHANNEL1, FALSE);
+	adc_interrupt_enable(ADC1, ADC_PCCE_INT | ADC_OCCO_INT, FALSE);
+	adc_interrupt_enable(ADC2, ADC_OCCO_INT, FALSE);
+	adc_interrupt_enable(ADC3, ADC_OCCO_INT, FALSE);
+	adc_enable(ADC1, FALSE);
+	adc_enable(ADC2, FALSE);
+	adc_enable(ADC3, FALSE);
+	tmr_output_enable(TMR1, FALSE);
+	tmr_output_enable(TMR8, FALSE);
+	tmr_counter_enable(TMR1, FALSE);
+	tmr_counter_enable(TMR8, FALSE);
+	palSetPadMode(GPIOA, 8U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOA, 9U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOA, 10U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 13U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 14U, PAL_MODE_INPUT);
+	palSetPadMode(GPIOB, 15U, PAL_MODE_INPUT);
+	tmr_reset(TMR1);
+	tmr_reset(TMR8);
+	adc_reset();
+	dma_reset(DMA1_CHANNEL1);
 }
 
 bool mcpwm_init_done(void) {
@@ -912,19 +994,10 @@ static void stop_pwm_hw(void) {
 	DISABLE_BR();
 #endif
 
-	TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
-
-	TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+	phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
+	phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
+	phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
+	tmr_event_sw_trigger(TMR1, TMR_HALL_SWTRIG);
 
 	set_switching_frequency(conf->m_bldc_f_sw_max);
 }
@@ -940,19 +1013,10 @@ static void full_brake_hw(void) {
 	ENABLE_BR();
 #endif
 
-	TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Enable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Enable);
-
-	TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-	TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-	TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Enable);
-
-	TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+	phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, TRUE);
+	phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, TRUE);
+	phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, TRUE);
+	tmr_event_sw_trigger(TMR1, TMR_HALL_SWTRIG);
 
 	set_switching_frequency(conf->m_bldc_f_sw_max);
 }
@@ -1730,7 +1794,7 @@ void mcpwm_adc_inj_int_handler(void) {
 			comm_step = detect_step + 1;
 
 			set_next_comm_step(comm_step);
-			TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+			tmr_event_sw_trigger(TMR1, TMR_HALL_SWTRIG);
 		}
 	}
 
@@ -2616,7 +2680,7 @@ static void commutate(int steps) {
 		set_next_comm_step(comm_step);
 	}
 
-	TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+	tmr_event_sw_trigger(TMR1, TMR_HALL_SWTRIG);
 	has_commutated = 1;
 
 	mc_timer_struct timer_tmp;
@@ -2648,26 +2712,26 @@ static void update_timer_attempt(void) {
 	utils_sys_lock_cnt();
 
 	// Set the next timer settings if an update is far enough away
-	if (!timer_struct.updated && TIM1->CNT > 10 && TIM1->CNT < (TIM1->ARR - 500)) {
+	if (!timer_struct.updated && TMR1->cval > 10U && TMR1->cval < (TMR1->pr - 500U)) {
 		// Disable preload register updates
-		TIM1->CR1 |= TIM_CR1_UDIS;
-		TIM8->CR1 |= TIM_CR1_UDIS;
+		TMR1->ctrl1_bit.ovfen = TRUE;
+		TMR8->ctrl1_bit.ovfen = TRUE;
 
 		// Set the new configuration
-		TIM1->ARR = timer_struct.top;
-		TIM1->CCR1 = timer_struct.duty;
-		TIM1->CCR2 = timer_struct.duty;
-		TIM1->CCR3 = timer_struct.duty;
-		TIM8->CCR1 = timer_struct.val_sample;
-		TIM1->CCR4 = timer_struct.curr1_sample;
-		TIM8->CCR2 = timer_struct.curr2_sample;
+		TMR1->pr = timer_struct.top;
+		TMR1->c1dt = timer_struct.duty;
+		TMR1->c2dt = timer_struct.duty;
+		TMR1->c3dt = timer_struct.duty;
+		TMR8->c1dt = timer_struct.val_sample;
+		TMR1->c4dt = timer_struct.curr1_sample;
+		TMR8->c2dt = timer_struct.curr2_sample;
 #ifdef HW_HAS_3_SHUNTS
-		TIM8->CCR3 = timer_struct.curr3_sample;
+		TMR8->c3dt = timer_struct.curr3_sample;
 #endif
 
 		// Enables preload register updates
-		TIM1->CR1 &= ~TIM_CR1_UDIS;
-		TIM8->CR1 &= ~TIM_CR1_UDIS;
+		TMR1->ctrl1_bit.ovfen = FALSE;
+		TMR8->ctrl1_bit.ovfen = FALSE;
 		timer_struct.updated = true;
 	}
 
@@ -2690,55 +2754,45 @@ static void set_switching_frequency(float frequency) {
 static void set_next_comm_step(int next_step) {
 	if (conf->motor_type == MOTOR_TYPE_DC) {
 		// 0
-		TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_Inactive);
-		TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
+		phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 		if (direction) {
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_PWM1);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Enable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_PWM_MODE_A, TRUE, TRUE);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Enable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, TRUE);
 		} else {
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_PWM1);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Enable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_PWM_MODE_A, TRUE, TRUE);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Enable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, TRUE);
 		}
 
 		return;
 	}
 
-	uint16_t positive_oc_mode = TIM_OCMode_PWM1;
-	uint16_t negative_oc_mode = TIM_OCMode_Inactive;
+	tmr_output_control_mode_type positive_oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
+	tmr_output_control_mode_type negative_oc_mode = TMR_OUTPUT_CONTROL_FORCE_LOW;
 
-	uint16_t positive_highside = TIM_CCx_Enable;
-	uint16_t positive_lowside = TIM_CCxN_Enable;
+	confirm_state positive_highside = TRUE;
+	confirm_state positive_lowside = TRUE;
 
-	uint16_t negative_highside = TIM_CCx_Enable;
-	uint16_t negative_lowside = TIM_CCxN_Enable;
+	confirm_state negative_highside = TRUE;
+	confirm_state negative_lowside = TRUE;
 
 	if (!IS_DETECTING()) {
 		switch (conf->pwm_mode) {
 		case PWM_MODE_NONSYNCHRONOUS_HISW:
-			positive_lowside = TIM_CCxN_Disable;
+			positive_lowside = FALSE;
 			break;
 
 		case PWM_MODE_SYNCHRONOUS:
 			break;
 
 		case PWM_MODE_BIPOLAR:
-			negative_oc_mode = TIM_OCMode_PWM2;
+			negative_oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_B;
 			break;
 		}
 	}
@@ -2751,19 +2805,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR3();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR1();
@@ -2771,19 +2819,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR2();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else if (next_step == 2) {
 		if (direction) {
@@ -2793,19 +2835,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR3();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR3();
@@ -2813,19 +2849,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR2();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else if (next_step == 3) {
 		if (direction) {
@@ -2835,19 +2865,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR2();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR2();
@@ -2855,19 +2879,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR3();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else if (next_step == 4) {
 		if (direction) {
@@ -2877,19 +2895,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR2();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR1();
@@ -2897,19 +2909,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR3();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else if (next_step == 5) {
 		if (direction) {
@@ -2919,19 +2925,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR1();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR3();
@@ -2939,19 +2939,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR1();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else if (next_step == 6) {
 		if (direction) {
@@ -2961,19 +2955,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR1();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_2, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, negative_oc_mode, negative_highside, negative_lowside);
 		} else {
 #ifdef HW_HAS_DRV8313
 			DISABLE_BR2();
@@ -2981,19 +2969,13 @@ static void set_next_comm_step(int next_step) {
 			ENABLE_BR1();
 #endif
 			// 0
-			TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_Inactive);
-			TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-			TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
+			phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 
 			// +
-			TIM_SelectOCxM(TIM1, TIM_Channel_3, positive_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_3, positive_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_3, positive_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_3, positive_oc_mode, positive_highside, positive_lowside);
 
 			// -
-			TIM_SelectOCxM(TIM1, TIM_Channel_1, negative_oc_mode);
-			TIM_CCxCmd(TIM1, TIM_Channel_1, negative_highside);
-			TIM_CCxNCmd(TIM1, TIM_Channel_1, negative_lowside);
+			phase_output_config(TMR_SELECT_CHANNEL_1, negative_oc_mode, negative_highside, negative_lowside);
 		}
 	} else {
 #ifdef HW_HAS_DRV8313
@@ -3002,16 +2984,8 @@ static void set_next_comm_step(int next_step) {
 		DISABLE_BR3();
 #endif
 		// Invalid phase.. stop PWM!
-		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+		phase_output_config(TMR_SELECT_CHANNEL_1, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
+		phase_output_config(TMR_SELECT_CHANNEL_2, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
+		phase_output_config(TMR_SELECT_CHANNEL_3, TMR_OUTPUT_CONTROL_FORCE_LOW, TRUE, FALSE);
 	}
 }

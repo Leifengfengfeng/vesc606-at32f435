@@ -25,6 +25,7 @@
 #define CODE_IND_QML		0
 #define CODE_IND_LISP		1
 #define CODE_IND_LISP_CONST 2
+#define FLASH_HELPER_OK		((uint16_t)0)
 
 // Functions
 uint16_t flash_helper_erase_new_app(uint32_t new_app_size);

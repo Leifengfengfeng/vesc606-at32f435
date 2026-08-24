@@ -597,7 +597,8 @@ typedef enum {
 	APP_NRF,
 	APP_CUSTOM,
 	APP_PAS,
-	APP_ADC_PAS
+	APP_ADC_PAS,
+	APP_RS485_METER
 } app_use;
 
 // Throttle curve mode

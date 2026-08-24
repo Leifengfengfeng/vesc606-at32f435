@@ -319,7 +319,8 @@ clean:
 # Include the dependency files, should be the last of the makefile
 #
 ifeq ($(OS),Windows_NT)
-  $(shell cmd /C if not exist "$(DEPPATH)" mkdir "$(DEPPATH)")
+  # Keep this compatible with MSYS shells placed on PATH by VS Code toolchains.
+  $(shell mkdir -p "$(DEPPATH)" 2>/dev/null)
 else
   $(shell mkdir $(DEPPATH) 2>/dev/null)
 endif

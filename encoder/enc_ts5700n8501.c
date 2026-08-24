@@ -22,7 +22,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "mc_interface.h"
 #include "utils_math.h"
 #include "utils_sys.h"
@@ -86,10 +86,10 @@ static void TS5700N8501_delay_uart(void) {
  * things due to the high baud rate.
  */
 static void TS5700N8501_send_byte(TS5700N8501_config_t *cfg, uint8_t b) {
-	stm32_gpio_t *tx_io = cfg->TX_gpio;
+	ioportid_t tx_io = cfg->TX_gpio;
 	uint8_t tx_pin = cfg->TX_pin;
 
-	stm32_gpio_t *ext_io = cfg->EXT_gpio;
+	ioportid_t ext_io = cfg->EXT_gpio;
 	uint8_t ext_pin = cfg->EXT_pin;
 
 	utils_sys_lock_cnt();
@@ -131,11 +131,11 @@ static THD_FUNCTION(ts5700n8501_thread, arg) {
 
 	sdStart(cfg->sd, &cfg->uart_param);
 	palSetPadMode(cfg->TX_gpio, cfg->TX_pin,
-			PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_PULLUP);
+			PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_PULL_UP);
 	palSetPadMode(cfg->RX_gpio, cfg->RX_pin,
-			PAL_MODE_ALTERNATE(cfg->sd_af) | PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_PULLUP);
+			PAL_MODE_ALTERNATE(cfg->sd_af) | PAL_AT32_PULL_UP);
 	palSetPadMode(cfg->EXT_gpio, cfg->EXT_pin, PAL_MODE_OUTPUT_PUSHPULL |
-			PAL_STM32_OSPEED_HIGHEST | PAL_STM32_PUDR_PULLUP);
+			PAL_AT32_DRIVE_STRONGER | PAL_AT32_PULL_UP);
 
 	for (;;) {
 		// Check if it is time to stop.

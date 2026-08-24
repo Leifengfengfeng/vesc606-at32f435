@@ -26,11 +26,11 @@ void spi_bb_init(spi_bb_state *s) {
 	chMtxObjectInit(&s->mutex);
 
 	palSetPadMode(s->miso_gpio, s->miso_pin, PAL_MODE_INPUT_PULLUP);
-	palSetPadMode(s->sck_gpio, s->sck_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
-	palSetPadMode(s->nss_gpio, s->nss_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+	palSetPadMode(s->sck_gpio, s->sck_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
+	palSetPadMode(s->nss_gpio, s->nss_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
 
 	if (s->mosi_gpio) {
-		palSetPadMode(s->mosi_gpio, s->mosi_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+		palSetPadMode(s->mosi_gpio, s->mosi_pin, PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
 		palSetPad(s->mosi_gpio, s->mosi_pin);
 		palSetPad(s->nss_gpio, s->nss_pin);
 	}
@@ -52,9 +52,9 @@ void ssc_bb_init(spi_bb_state *s) {
 	if (s->mosi_gpio && s->nss_gpio && s->sck_gpio) { // TODO: test
 		palSetPadMode(s->mosi_gpio, s->mosi_pin, PAL_MODE_INPUT_PULLUP);
 		palSetPadMode(s->sck_gpio, s->sck_pin,
-				PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+				PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
 		palSetPadMode(s->nss_gpio, s->nss_pin,
-				PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+				PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
 	}
 
 	palClearPad(s->sck_gpio, s->sck_pin);
@@ -195,7 +195,7 @@ void ssc_bb_transfer_16(
 		if(write && s->mosi_gpio){
 			palWritePad(s->mosi_gpio, s->mosi_pin, send >> 15); 
 			palSetPadMode(s->mosi_gpio, s->mosi_pin,
-				PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);
+				PAL_MODE_OUTPUT_PUSHPULL | PAL_AT32_DRIVE_STRONGER);
 		} else {
 			palSetPadMode(s->mosi_gpio, s->mosi_pin, PAL_MODE_INPUT_PULLUP);
 			write = false;

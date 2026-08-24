@@ -33,6 +33,7 @@
 #include "mempools.h"
 #include "terminal.h"
 #include "app.h"
+#include "at32f435_437_tmr.h"
 
 #include <math.h>
 
@@ -71,7 +72,7 @@ bool encoder_init(volatile mc_configuration *conf) {
 
 	nvicDisableVector(HW_ENC_EXTI_CH);
 	nvicDisableVector(HW_ENC_TIM_ISR_CH);
-	TIM_DeInit(HW_ENC_TIM);
+	tmr_reset(HW_ENC_TIM);
 
 	switch (conf->m_sensor_port_mode) {
 	case SENSOR_PORT_MODE_ABI: {
@@ -331,7 +332,7 @@ void encoder_update_config(volatile mc_configuration *conf) {
 	case SENSOR_PORT_MODE_ABI:
 	case SENSOR_PORT_MODE_PWM_ABI: {
 		encoder_cfg_ABI.counts = conf->m_encoder_counts;
-		TIM_SetAutoreload(encoder_cfg_ABI.timer, encoder_cfg_ABI.counts - 1);
+		tmr_period_value_set(encoder_cfg_ABI.timer, encoder_cfg_ABI.counts - 1);
 	} break;
 
 	default:
@@ -342,7 +343,7 @@ void encoder_update_config(volatile mc_configuration *conf) {
 void encoder_deinit(void) {
 	nvicDisableVector(HW_ENC_EXTI_CH);
 	nvicDisableVector(HW_ENC_TIM_ISR_CH);
-	TIM_DeInit(HW_ENC_TIM);
+	tmr_reset(HW_ENC_TIM);
 
 	if (m_encoder_type_now == ENCODER_TYPE_AS504x) {
 		enc_as504x_deinit(&encoder_cfg_as504x);
@@ -459,7 +460,7 @@ void encoder_set_deg(float deg) {
 	utils_norm_angle(&deg);
 
 	if (m_encoder_type_now == ENCODER_TYPE_ABI) {
-		encoder_cfg_ABI.timer->CNT = (uint32_t)(deg / 360.0 * (float)encoder_cfg_ABI.counts);
+		encoder_cfg_ABI.timer->cval = (uint32_t)(deg / 360.0 * (float)encoder_cfg_ABI.counts);
 		encoder_cfg_ABI.state.index_found = true;
 	} else if (m_encoder_type_now == ENCODER_TYPE_CUSTOM) {
 		m_enc_custom_pos = deg;

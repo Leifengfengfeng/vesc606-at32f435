@@ -20,7 +20,7 @@
 #pragma GCC optimize ("Os")
 
 #include "servo_dec.h"
-#include "stm32f4xx_conf.h"
+#include "at32f435_437_conf.h"
 #include "ch.h"
 #include "hal.h"
 #include "hw.h"
@@ -111,7 +111,12 @@ static ICUConfig icucfg = {
  */
 void servodec_init(void (*d_func)(void)) {
 	icuStart(&HW_ICU_DEV, &icucfg);
-	palSetPadMode(HW_ICU_GPIO, HW_ICU_PIN, PAL_MODE_ALTERNATE(HW_ICU_GPIO_AF));
+	palSetPadMode(HW_ICU_GPIO, HW_ICU_PIN,
+			PAL_AT32_MODE_MUX |
+			PAL_AT32_OTYPE_PUSHPULL |
+			PAL_AT32_DRIVE_STRONGER |
+			PAL_AT32_PULL_NONE |
+			PAL_AT32_MUX(HW_ICU_GPIO_AF));
 	icuStartCapture(&HW_ICU_DEV);
 	icuEnableNotifications(&HW_ICU_DEV);
 

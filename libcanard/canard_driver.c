@@ -55,6 +55,7 @@
 // Constants
 #define CAN_APP_NODE_NAME								"org.vesc." HW_NAME
 #define UNIQUE_ID_LENGTH_BYTES							12
+#define AT32_UID_BASE_ADDRESS						0x1FFFF7E8UL
 #define STATUS_MSGS_TO_STORE							10
 #define AP_MAX_NAME_SIZE								20
 #define ARRAY_SIZE(_arr) (sizeof(_arr) / sizeof(_arr[0]))
@@ -88,12 +89,12 @@ typedef struct {
 
 // Private variables
 static CanardInstance canard_ins;
-static uint8_t canard_memory_pool[1024];
+static uint8_t canard_memory_pool[4096];
 static cmd_info_data can1_cmd = {0};
 #ifdef HW_CAN2_DEV
 static cmd_info_data can2_cmd = {0};
 static CanardInstance canard_ins_if2;
-static uint8_t canard_memory_pool_if2[1024];
+static uint8_t canard_memory_pool_if2[4096];
 #endif
 static uint8_t msg_buffer[512];
 static uint8_t node_health = UAVCAN_PROTOCOL_NODESTATUS_HEALTH_OK;
@@ -588,7 +589,10 @@ static void sendRtData(CanardInstance *ins) {
 static void readUniqueID(uint8_t* out_uid) {
 	uint8_t len = UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_UNIQUE_ID_MAX_LENGTH;
 	memset(out_uid, 0, len);
-	memcpy(out_uid, (const void *)STM32_UUID_8, UNIQUE_ID_LENGTH_BYTES);
+	/* AT32F435/437 96-bit unique device identifier. Address is taken from
+	 * Artery Firmware Library V2.2.6 random-number utility example. */
+	memcpy(out_uid, (const void *)AT32_UID_BASE_ADDRESS,
+		UNIQUE_ID_LENGTH_BYTES);
 }
 
 /*
@@ -1312,6 +1316,7 @@ static THD_FUNCTION(canard_thread, arg) {
 	getParamByName("controller_id")->defval = HW_DEFAULT_ID;
 
 	systime_t last_status_time = 0;
+	systime_t last_cleanup_time = 0;
 	systime_t last_esc_status_time = 0;
 	systime_t last_esc_status_time_r2 = 0;
 	systime_t last_tot_current_calc_time = 0;
@@ -1333,6 +1338,7 @@ static THD_FUNCTION(canard_thread, arg) {
 
 			canardInit(&canard_ins, canard_memory_pool, sizeof(canard_memory_pool),
 					onTransferReceived, shouldAcceptTransfer, NULL);
+			canardSetLocalNodeID(&canard_ins, conf->controller_id);
 
 #ifdef HW_CAN2_DEV
 			memset(&canard_ins_if2, 0, sizeof(canard_ins_if2));
@@ -1340,9 +1346,11 @@ static THD_FUNCTION(canard_thread, arg) {
 
 			canardInit(&canard_ins_if2, canard_memory_pool_if2, sizeof(canard_memory_pool_if2),
 					onTransferReceived, shouldAcceptTransfer, NULL);
+			canardSetLocalNodeID(&canard_ins_if2, conf->controller_id);
 #endif
 
 			last_status_time = chVTGetSystemTimeX();
+			last_cleanup_time = chVTGetSystemTimeX();
 			last_esc_status_time = chVTGetSystemTimeX();
 			last_esc_status_time_r2 = chVTGetSystemTimeX();
 			last_tot_current_calc_time = chVTGetSystemTimeX();
@@ -1350,12 +1358,6 @@ static THD_FUNCTION(canard_thread, arg) {
 
 			was_running = true;
 		}
-
-		canardSetLocalNodeID(&canard_ins, conf->controller_id);
-
-#ifdef HW_CAN2_DEV
-		canardSetLocalNodeID(&canard_ins_if2, conf->controller_id);
-#endif
 
 		CANRxFrame *rxmsg;
 		while ((rxmsg = comm_can_get_rx_frame(1)) != 0) {
@@ -1400,12 +1402,18 @@ static THD_FUNCTION(canard_thread, arg) {
 		}
 #endif
 
-		if (ST2MS(chVTTimeElapsedSinceX(last_status_time)) >= 1000) {
-			last_status_time = chVTGetSystemTimeX();
+		if (ST2MS(chVTTimeElapsedSinceX(last_cleanup_time)) >= 500) {
+			last_cleanup_time = chVTGetSystemTimeX();
 			canardCleanupStaleTransfers(&canard_ins, ST2US(chVTGetSystemTimeX()));
-			sendNodeStatus(&canard_ins);
 #ifdef HW_CAN2_DEV
 			canardCleanupStaleTransfers(&canard_ins_if2, ST2US(chVTGetSystemTimeX()));
+#endif
+		}
+
+		if (ST2MS(chVTTimeElapsedSinceX(last_status_time)) >= 1000) {
+			last_status_time = chVTGetSystemTimeX();
+			sendNodeStatus(&canard_ins);
+#ifdef HW_CAN2_DEV
 			sendNodeStatus(&canard_ins_if2);
 #endif
 		}

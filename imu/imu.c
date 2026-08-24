@@ -186,8 +186,8 @@ i2c_bb_state *imu_get_i2c(void) {
 	return &m_i2c_bb;
 }
 
-void imu_init_mpu9x50(stm32_gpio_t *sda_gpio, int sda_pin,
-		stm32_gpio_t *scl_gpio, int scl_pin) {
+void imu_init_mpu9x50(ioportid_t sda_gpio, int sda_pin,
+		ioportid_t scl_gpio, int scl_pin) {
 	imu_stop();
 
 	mpu9150_init(sda_gpio, sda_pin,
@@ -196,8 +196,8 @@ void imu_init_mpu9x50(stm32_gpio_t *sda_gpio, int sda_pin,
 	mpu9150_set_read_callback(imu_read_callback);
 }
 
-void imu_init_icm20948(stm32_gpio_t *sda_gpio, int sda_pin,
-		stm32_gpio_t *scl_gpio, int scl_pin, int ad0_val) {
+void imu_init_icm20948(ioportid_t sda_gpio, int sda_pin,
+		ioportid_t scl_gpio, int scl_pin, int ad0_val) {
 	imu_stop();
 
 	m_i2c_bb.sda_gpio = sda_gpio;
@@ -213,8 +213,8 @@ void imu_init_icm20948(stm32_gpio_t *sda_gpio, int sda_pin,
 	icm20948_set_read_callback(&m_icm20948_state, imu_read_callback);
 }
 
-void imu_init_bmi160_i2c(stm32_gpio_t *sda_gpio, int sda_pin,
-		stm32_gpio_t *scl_gpio, int scl_pin) {
+void imu_init_bmi160_i2c(ioportid_t sda_gpio, int sda_pin,
+		ioportid_t scl_gpio, int scl_pin) {
 	imu_stop();
 
 	m_i2c_bb.sda_gpio = sda_gpio;
@@ -233,9 +233,9 @@ void imu_init_bmi160_i2c(stm32_gpio_t *sda_gpio, int sda_pin,
 	bmi160_wrapper_set_read_callback(&m_bmi_state, imu_read_callback);
 }
 
-void imu_init_bmi160_spi(stm32_gpio_t *nss_gpio, int nss_pin,
-		stm32_gpio_t *sck_gpio, int sck_pin, stm32_gpio_t *mosi_gpio, int mosi_pin,
-		stm32_gpio_t *miso_gpio, int miso_pin) {
+void imu_init_bmi160_spi(ioportid_t nss_gpio, int nss_pin,
+		ioportid_t sck_gpio, int sck_pin, ioportid_t mosi_gpio, int mosi_pin,
+		ioportid_t miso_gpio, int miso_pin) {
 	imu_stop();
 
 	m_spi_bb.nss_gpio = nss_gpio;
@@ -259,8 +259,8 @@ void imu_init_bmi160_spi(stm32_gpio_t *nss_gpio, int nss_pin,
 	bmi160_wrapper_set_read_callback(&m_bmi_state, imu_read_callback);
 }
 
-void imu_init_lsm6ds3(stm32_gpio_t *sda_gpio, int sda_pin,
-		stm32_gpio_t *scl_gpio, int scl_pin) {
+void imu_init_lsm6ds3(ioportid_t sda_gpio, int sda_pin,
+		ioportid_t scl_gpio, int scl_pin) {
 
 	m_i2c_bb.sda_gpio = sda_gpio;
 	m_i2c_bb.sda_pin = sda_pin;
