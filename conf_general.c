@@ -27,7 +27,7 @@
 #include "mc_interface.h"
 #include "utils_math.h"
 #include "utils_sys.h"
-#include "at32f435_437_flash.h"
+#include "at32f435_437_conf.h"
 #include "timeout.h"
 #include "commands.h"
 #include "encoder/encoder.h"
@@ -1013,11 +1013,15 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 	return true;
 }
 
-/* Calculate DTG register */
-__attribute__((section(".text2"))) uint8_t conf_general_calculate_deadtime(float deadtime_ns, float core_clock_freq)
+/*
+ * Encode dead time for AT32 TMRx_BRK.DTC[7:0]. The four ranges match the
+ * AT32F435/437 reference manual. timer_dts_clock_freq must be the clock that
+ * produces TDTS after TMRx_CTRL1.CLKDIV, not an assumed CPU clock.
+ */
+__attribute__((section(".text2"))) uint8_t conf_general_calculate_deadtime(float deadtime_ns, float timer_dts_clock_freq)
 {
 	uint8_t DTG = 0;
-	float timebase = 1.0 / (core_clock_freq / 1000000.0) * 1000.0;
+	float timebase = 1.0 / (timer_dts_clock_freq / 1000000.0) * 1000.0;
 
 	if (deadtime_ns <= (timebase * 127.0))
 	{

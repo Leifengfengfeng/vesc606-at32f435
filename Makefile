@@ -9,6 +9,14 @@ TOOLS_DIR := $(ROOT_DIR)/tools
 MAKE_DIR := $(ROOT_DIR)/make
 BUILD_DIR := $(ROOT_DIR)/build
 DL_DIR    := $(ROOT_DIR)/downloads
+BOOTLOADER_DIR := $(ROOT_DIR)/bootloader_at32
+BOOTLOADER_BUILD_DIR := $(BOOTLOADER_DIR)/build/at32f435
+COMBINED_DEBUG_DIR := $(BUILD_DIR)/combined_debug
+COMBINED_DEBUG_ELF := $(COMBINED_DEBUG_DIR)/72_240DHP_app_bootloader.elf
+COMBINED_DEBUG_HEX := $(COMBINED_DEBUG_DIR)/72_240DHP_app_bootloader.hex
+COMBINED_DEBUG_BIN := $(COMBINED_DEBUG_DIR)/72_240DHP_app_bootloader.bin
+COMBINED_APP_OBJ := $(COMBINED_DEBUG_DIR)/app_image.o
+COMBINED_BOOTLOADER_OBJ := $(COMBINED_DEBUG_DIR)/bootloader_image.o
 
 # import macros common to all supported build systems
 include $(ROOT_DIR)/make/system-id.mk
@@ -75,8 +83,12 @@ help:
 	@echo "     all_ut_run           - Run all unit tests and dump XML output to console"
 	@echo ""
 	@echo "   [Firmware]"
-	@echo "     fw                    - Build VESC for AT32F435RGT7 / 72_240DHP"
-	@echo "     fw_clean              - Remove the AT32 firmware output"
+	@echo "     fw / 72_240DHP        - Build the default 72_240DHP board"
+	@echo "     GK72260               - Build the GK72260 board"
+	@echo "     hw_40_6               - Build the hw_40_6 board"
+	@echo "     all_fw                - Build all three AT32 boards"
+	@echo "     fw_clean              - Remove the default board output"
+	@echo "     combined_debug        - Build APP + tail bootloader debug image"
 	@echo ""
 	@echo "   Hint: Add V=1 to your command line to see verbose build output."
 	@echo ""
@@ -91,19 +103,74 @@ $(DL_DIR):
 $(TOOLS_DIR):
 	$(V1) $(MKDIR) $@
 
-.PHONY: fw fw_clean
-fw:
+.PHONY: fw fw_clean 72_240DHP GK72260 hw_40_6
+.PHONY: fw_72_240DHP fw_GK72260 fw_hw_40_6
+.PHONY: fw_72_240DHP_clean fw_GK72260_clean fw_hw_40_6_clean
+
+fw: fw_72_240DHP
+fw_clean: fw_72_240DHP_clean
+72_240DHP: fw_72_240DHP
+GK72260: fw_GK72260
+hw_40_6: fw_hw_40_6
+
+fw_72_240DHP:
 	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
 		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
-		BUILDDIR="$(BUILD_DIR)/vesc_at32f435" \
-		PROJECT="vesc_at32f435" \
+		BUILDDIR="$(BUILD_DIR)/72_240DHP" \
+		PROJECT="72_240DHP" \
+		HW_DIR="hwconf/72_240DHP" \
+		HW_SRC="hwconf/72_240DHP/hw_72_240DHP.c" \
+		HW_HEADER="hw_72_240DHP.h" \
 		USE_VERBOSE_COMPILE=no
 
-fw_clean:
+fw_72_240DHP_clean:
 	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
 		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
-		BUILDDIR="$(BUILD_DIR)/vesc_at32f435" \
-		PROJECT="vesc_at32f435" \
+		BUILDDIR="$(BUILD_DIR)/72_240DHP" \
+		PROJECT="72_240DHP" \
+		HW_DIR="hwconf/72_240DHP" \
+		HW_SRC="hwconf/72_240DHP/hw_72_240DHP.c" \
+		HW_HEADER="hw_72_240DHP.h" \
+		clean
+
+fw_GK72260:
+	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
+		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
+		BUILDDIR="$(BUILD_DIR)/GK72260" \
+		PROJECT="GK72260" \
+		HW_DIR="hwconf/GK72260" \
+		HW_SRC="hwconf/GK72260/hw_GK72260.c" \
+		HW_HEADER="hw_GK72260.h" \
+		USE_VERBOSE_COMPILE=no
+
+fw_GK72260_clean:
+	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
+		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
+		BUILDDIR="$(BUILD_DIR)/GK72260" \
+		PROJECT="GK72260" \
+		HW_DIR="hwconf/GK72260" \
+		HW_SRC="hwconf/GK72260/hw_GK72260.c" \
+		HW_HEADER="hw_GK72260.h" \
+		clean
+
+fw_hw_40_6:
+	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
+		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
+		BUILDDIR="$(BUILD_DIR)/hw_40_6" \
+		PROJECT="hw_40_6" \
+		HW_DIR="hwconf/hw_40_6" \
+		HW_SRC="hwconf/hw_40_6/hw_40_6FET.c" \
+		HW_HEADER="hw_40_6FET.h" \
+		USE_VERBOSE_COMPILE=no
+
+fw_hw_40_6_clean:
+	$(V1) "$(MAKE)" -f $(MAKE_DIR)/fw.mk \
+		TCHAIN_PREFIX="$(ARM_SDK_PREFIX)" \
+		BUILDDIR="$(BUILD_DIR)/hw_40_6" \
+		PROJECT="hw_40_6" \
+		HW_DIR="hwconf/hw_40_6" \
+		HW_SRC="hwconf/hw_40_6/hw_40_6FET.c" \
+		HW_HEADER="hw_40_6FET.h" \
 		clean
 
 ##############################
@@ -114,12 +181,35 @@ fw_clean:
 
 .PHONY: size
 size: fw
-	@"$(ARM_SDK_PREFIX)size" "$(BUILD_DIR)/vesc_at32f435/vesc_at32f435.elf"
+	@"$(ARM_SDK_PREFIX)size" "$(BUILD_DIR)/72_240DHP/72_240DHP.elf"
 
-# Compatibility aliases still resolve to the same, sole AT32 firmware target.
+.PHONY: bootloader_at32 combined_debug
+bootloader_at32:
+	$(V1) "$(MAKE)" -C "$(BOOTLOADER_DIR)" \
+		TOOLCHAIN_PREFIX="$(ARM_SDK_PREFIX)" -j4
+
+combined_debug: fw_72_240DHP bootloader_at32
+	$(V1) $(MKDIR) "$(COMBINED_DEBUG_DIR)"
+	$(V1) "$(ARM_SDK_PREFIX)objcopy" -I binary -O elf32-littlearm -B arm \
+		--rename-section .data=.app_image,alloc,load,readonly,code,contents \
+		"$(BUILD_DIR)/72_240DHP/72_240DHP.bin" \
+		"$(COMBINED_APP_OBJ)"
+	$(V1) "$(ARM_SDK_PREFIX)objcopy" -I binary -O elf32-littlearm -B arm \
+		--rename-section .data=.bootloader_image,alloc,load,readonly,code,contents \
+		"$(BOOTLOADER_BUILD_DIR)/vesc_bootloader_at32f435.bin" \
+		"$(COMBINED_BOOTLOADER_OBJ)"
+	$(V1) "$(ARM_SDK_PREFIX)ld" -T "$(MAKE_DIR)/combined_debug.ld" \
+		-o "$(COMBINED_DEBUG_ELF)" \
+		"$(COMBINED_APP_OBJ)" "$(COMBINED_BOOTLOADER_OBJ)"
+	$(V1) "$(ARM_SDK_PREFIX)objcopy" -O ihex \
+		"$(COMBINED_DEBUG_ELF)" "$(COMBINED_DEBUG_HEX)"
+	$(V1) "$(ARM_SDK_PREFIX)objcopy" -O binary --gap-fill 0xFF \
+		"$(COMBINED_DEBUG_ELF)" "$(COMBINED_DEBUG_BIN)"
+	@echo "Combined debug image: $(COMBINED_DEBUG_HEX)"
+
 .PHONY: all_fw all_fw_clean
-all_fw: fw
-all_fw_clean: fw_clean
+all_fw: fw_72_240DHP fw_GK72260 fw_hw_40_6
+all_fw_clean: fw_72_240DHP_clean fw_GK72260_clean fw_hw_40_6_clean
 
 ##############################
 #

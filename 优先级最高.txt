@@ -1,0 +1,70 @@
+优先级最高
+1. CAN 波特率仍按 STM32 的 42 MHz 计算
+当前系统明确是：
+- PCLK1 = 144 MHz
+- CAN1 使用 PCLK1
+- comm_can.c 的参数和注释仍按 42 MHz
+例如当前“500 kbit/s”配置：
+144 MHz / ((5 + 1) × (9 + 2 + 3))
+≈ 1.714 Mbit/s
+并不是 500 kbit/s。125K、250K、1M 等其他档位同样错误。
+相关位置：
+- [comm_can.c (line 117)](/C:/vesc606_at32/comm/comm_can.c:117)
+- [comm_can.c (line 261)](/C:/vesc606_at32/comm/comm_can.c:261)
+- [comm_can.c (line 2639)](/C:/vesc606_at32/comm/comm_can.c:2639)
+- [hal_lld.h (line 41)](/C:/vesc606_at32/ChibiOS_3.0.5/os/hal/ports/AT32/AT32F435_437/hal_lld.h:41)
+- [can_lld.c (line 79)](/C:/vesc606_at32/ChibiOS_3.0.5/os/hal/ports/AT32/LLD/CANv1/can_lld.c:79)
+之前看到的 TX/RX 中断计数不能证明物理总线波特率正确。这个应当第一个修复。
+2. 编码器硬件 SPI 分频仍使用 STM32 时钟假设
+[encoder_cfg.c (line 28)](/C:/vesc606_at32/encoder/encoder_cfg.c:28) 中仍写着 STM32 的 42/21 MHz 时钟说明，当前板却使用 SPID1，时钟源为 144 MHz：
+- MT6816 使用 /4：实际 36 MHz，而原设计预期 21 MHz
+- AS5x47U 使用 /8：实际 18 MHz，而原设计预期 10.5 MHz
+- BiSS-C 使用 /32：实际 4.5 MHz，而原设计预期约 2.63 MHz
+相关位置：
+- [hw_72_240DHP.h (line 194)](/C:/vesc606_at32/hwconf/72_240DHP/hw_72_240DHP.h:194)
+- [encoder_cfg.c (line 74)](/C:/vesc606_at32/encoder/encoder_cfg.c:74)
+- [encoder_cfg.c (line 155)](/C:/vesc606_at32/encoder/encoder_cfg.c:155)
+- [spi_lld.c (line 191)](/C:/vesc606_at32/ChibiOS_3.0.5/os/hal/ports/AT32/LLD/SPIv1/spi_lld.c:191)
+未使用硬件 SPI 编码器时不会影响电机运行，但启用后可能超过传感器允许频率。
+3. 条件编译隐藏了尚未移植的 STM32 定时器代码
+当前单电机、非三分流配置把这些代码隐藏了，所以能够正常编译。但启用双电机或三分流后会暴露：
+- TIM8->ARR
+- TIM_SelectOCxM
+- TIM_CCxCmd
+- TIM_GenerateEvent
+- tim->CCR1/CCR2/CCR3/ARR
+相关位置：
+- [mcpwm_foc.c (line 2883)](/C:/vesc606_at32/motor/mcpwm_foc.c:2883)
+- [mcpwm_foc.c (line 3968)](/C:/vesc606_at32/motor/mcpwm_foc.c:3968)
+- [hw_72_240DHP.h (line 30)](/C:/vesc606_at32/hwconf/72_240DHP/hw_72_240DHP.h:30)
+这不是当前 72_240DHP 配置的运行故障，但说明 HW_HAS_DUAL_MOTORS 和 HW_HAS_3_SHUNTS 还不能宣称已移植。
+中等优先级
+4. PWM周期仍使用 SYSTEM_CORE_CLOCK，没有使用定时器时钟
+[mcpwm.c (line 292)](/C:/vesc606_at32/motor/mcpwm.c:292) 和 [mcpwm_foc.c (line 248)](/C:/vesc606_at32/motor/mcpwm_foc.c:248) 多处使用：
+SYSTEM_CORE_CLOCK / switching_frequency
+但它计算的是 TMR1/TMR8 周期，语义上应该使用 AT32_TMRCLK2。当前两者恰好都是 288 MHz，因此结果暂时正确；一旦修改 APB 分频，就会再次出现类似死区计算的问题。
+另外 [conf_general.h (line 146)](/C:/vesc606_at32/conf_general.h:146) 又单独硬编码了一份 288000000，形成两个时钟真值来源。
+5. ADC校准超时是与执行速度相关的魔数
+   - [mcpwm_foc.c (line 51)](/C:/vesc606_at32/motor/mcpwm_foc.c:51)
+   - [mcpwm.c (line 179)](/C:/vesc606_at32/motor/mcpwm.c:179)
+使用 2880000U 次空循环作为超时。它不是确定的时间，编译优化、Flash等待周期或主频变化都会改变实际超时时长。应最终改成基于系统时间或硬件计时器的微秒级超时。
+6. 电机通用文件直接硬编码PWM引脚
+mcpwm.c 和 mcpwm_foc.c 直接写死 PA8/9/10、PB13/14/15，而不是从 hwconf 获取。当前板引脚恰好一致，所以能运行；以后只修改板级文件时，电机代码可能仍使用旧引脚。
+例如：
+- [mcpwm_foc.c (line 251)](/C:/vesc606_at32/motor/mcpwm_foc.c:251)
+- [mcpwm.c (line 295)](/C:/vesc606_at32/motor/mcpwm.c:295)
+构建和维护歧义
+7. 存在多个“看起来都有效”的重复实现
+   - USB实际编译的是 [comm_usb_serial.c (line 352)](/C:/vesc606_at32/comm/comm_usb_serial.c:352)，但 [comm_usb_at32.c (line 159)](/C:/vesc606_at32/comm/comm_usb_at32.c:159) 也定义了同一个 Vector14C。后者未编译，一旦误加入 Makefile 会产生冲突。
+   - 实际链接脚本是 [AT32F435xG.ld (line 14)](/C:/vesc606_at32/ChibiOS_3.0.5/os/common/ports/ARMCMx/compilers/GCC/ld/AT32F435xG.ld:14)，根目录的 [AT32F435xG_FLASH.ld (line 32)](/C:/vesc606_at32/AT32F435xG_FLASH.ld:32) 不参与构建。修改根目录文件不会生效。
+   - board.c 与 board_at32f435.c 内容近似，只有后者参与构建。
+   - 根目录和 ChibiOS 内各有一套 AT32 CMSIS 头文件。目前哈希相同，但 include 顺序使根目录副本优先，未来只更新其中一份会产生隐蔽差异。
+8. 两个自定义应用被编译但没有启动
+以下源码已经加入构建，但启动调用被注释：
+- [main.c (line 381)](/C:/vesc606_at32/main.c:381)
+- [applications.mk (line 9)](/C:/vesc606_at32/applications/applications.mk:9)
+即 RS485 电表和车辆状态机现在实际没有运行。需要明确这是暂缓启用，还是遗漏。
+9. 其他看似已加入的板级目录仍是 STM32 实现
+例如 GK72260、YUANQU、hw_40_6 中仍存在 RCC_*、TIM*、ADC_RegularChannelConfig。当前 Makefile固定使用 72_240DHP，所以不影响当前固件，但这些目录目前不能视为AT32可用板级配置。
+另外一个容量风险：当前 .ram4 已使用 0xF6E8 / 0xF800，只剩约 280 字节。它不是代码歧义，但后续继续增加静态缓冲区时很容易直接触发链接失败。
+已确认没有问题的部分：官方 main() 核心初始化链没有再次缺失；当前 FOC 使用 TMR2触发普通ADC组、DMA完成进入控制ISR，与官方6.06的总体拓扑一致；Flash CRC位置 0x0807FFF0 与当前有效链接脚本一致。下一步建议先修 CAN，再统一 SPI 和定时器时钟来源。

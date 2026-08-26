@@ -1,156 +1,115 @@
 /*
-	Copyright 2018 Benjamin Vedder	benjamin@vedder.se
+    Copyright 2018 Benjamin Vedder  benjamin@vedder.se
 
-	This program is free software: you can redistribute it and/or modify
+    This file is part of the VESC firmware.
+
+    The VESC firmware is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
     (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <http://www.gnu.org/licenses/>.
-    */
+*/
 
 #include "hw.h"
 
 #include "ch.h"
 #include "hal.h"
-#include "stm32f4xx_conf.h"
-#include "utils.h"
-#include <math.h>
-#include "mc_interface.h"
+#include "at32f435_437_conf.h"
 
-// Variables
+#define HW_OUTPUT_MODE (PAL_AT32_MODE_OUTPUT | PAL_AT32_OTYPE_PUSHPULL | \
+		PAL_AT32_DRIVE_MODERATE | PAL_AT32_PULL_NONE)
+#define HW_ANALOG_MODE (PAL_AT32_MODE_ANALOG | PAL_AT32_PULL_NONE)
+#define HW_I2C_MUX_MODE (PAL_AT32_MODE_MUX | PAL_AT32_OTYPE_OPENDRAIN | \
+		PAL_AT32_DRIVE_MODERATE | PAL_AT32_PULL_UP | \
+		PAL_AT32_MUX(HW_I2C_GPIO_AF))
+#define HW_I2C_GPIO_MODE (PAL_AT32_MODE_OUTPUT | PAL_AT32_OTYPE_OPENDRAIN | \
+		PAL_AT32_DRIVE_MODERATE | PAL_AT32_PULL_UP)
+
 static volatile bool i2c_running = false;
 
-// I2C configuration
 static const I2CConfig i2cfg = {
-		OPMODE_I2C,
-		100000,
-		STD_DUTY_CYCLE
+	OPMODE_I2C,
+	100000,
+	STD_DUTY_CYCLE
 };
 
+static void configure_output_low(ioportid_t port, uint32_t pin) {
+	palClearPad(port, pin);
+	palSetPadMode(port, pin, HW_OUTPUT_MODE);
+}
+
 void hw_init_gpio(void) {
-	// GPIO clock enable
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
-	RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOD, ENABLE);
+	configure_output_low(LED_GREEN_GPIO, LED_GREEN_PIN);
+	configure_output_low(LED_RED_GPIO, LED_RED_PIN);
+	configure_output_low(PHASE_FILTER_GPIO, PHASE_FILTER_PIN);
 
-	// LEDs
-	palSetPadMode(LED_GREEN_GPIO, LED_GREEN_PIN,
-			PAL_MODE_OUTPUT_PUSHPULL |
-			PAL_STM32_OSPEED_HIGHEST);
-	palSetPadMode(LED_RED_GPIO, LED_RED_PIN,
-			PAL_MODE_OUTPUT_PUSHPULL |
-			PAL_STM32_OSPEED_HIGHEST);
+	palSetPadMode(HW_HALL_ENC_GPIO1, HW_HALL_ENC_PIN1,
+		PAL_MODE_INPUT_PULLUP);
+	palSetPadMode(HW_HALL_ENC_GPIO2, HW_HALL_ENC_PIN2,
+		PAL_MODE_INPUT_PULLUP);
+	palSetPadMode(HW_HALL_ENC_GPIO3, HW_HALL_ENC_PIN3,
+		PAL_MODE_INPUT_PULLUP);
 
-	// GPIOA Configuration: Channel 1 to 3 as alternate function push-pull
-	palSetPadMode(GPIOA, 8, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-	palSetPadMode(GPIOA, 9, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-	palSetPadMode(GPIOA, 10, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-
-	palSetPadMode(GPIOB, 13, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-	palSetPadMode(GPIOB, 14, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-	palSetPadMode(GPIOB, 15, PAL_MODE_ALTERNATE(GPIO_AF_TIM1) |
-			PAL_STM32_OSPEED_HIGHEST |
-			PAL_STM32_PUDR_FLOATING);
-
-	// Hall sensors
-	palSetPadMode(HW_HALL_ENC_GPIO1, HW_HALL_ENC_PIN1, PAL_MODE_INPUT_PULLUP);
-	palSetPadMode(HW_HALL_ENC_GPIO2, HW_HALL_ENC_PIN2, PAL_MODE_INPUT_PULLUP);
-	palSetPadMode(HW_HALL_ENC_GPIO3, HW_HALL_ENC_PIN3, PAL_MODE_INPUT_PULLUP);
-
-	// Phase filters
-	palSetPadMode(PHASE_FILTER_GPIO, PHASE_FILTER_PIN,
-			PAL_MODE_OUTPUT_PUSHPULL |
-			PAL_STM32_OSPEED_HIGHEST);
-	PHASE_FILTER_OFF();
-/*
-	// AUX pin
-	AUX_OFF();
-	palSetPadMode(AUX_GPIO, AUX_PIN,
-			PAL_MODE_OUTPUT_PUSHPULL |
-			PAL_STM32_OSPEED_HIGHEST);
-*/
-	// ADC Pins
-	palSetPadMode(GPIOA, 0, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOA, 1, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOA, 2, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOA, 3, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOA, 5, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOA, 6, PAL_MODE_INPUT_ANALOG);
-
-	palSetPadMode(GPIOC, 0, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOC, 1, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOC, 2, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOC, 3, PAL_MODE_INPUT_ANALOG);
-	palSetPadMode(GPIOC, 4, PAL_MODE_INPUT_ANALOG);
+	palSetPadMode(GPIOA, 0U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOA, 1U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOA, 2U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOA, 3U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOA, 5U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOA, 6U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOC, 0U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOC, 1U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOC, 2U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOC, 3U, HW_ANALOG_MODE);
+	palSetPadMode(GPIOC, 4U, HW_ANALOG_MODE);
 }
 
 void hw_setup_adc_channels(void) {
-	// ADC1 regular channels
-	ADC_RegularChannelConfig(ADC1, ADC_Channel_1, 1, ADC_SampleTime_15Cycles);   //0 sens1
-	ADC_RegularChannelConfig(ADC1, ADC_Channel_10, 2, ADC_SampleTime_15Cycles);  //3 curr1
-	ADC_RegularChannelConfig(ADC1, ADC_Channel_5, 3, ADC_SampleTime_15Cycles);   //6 adc1
-	ADC_RegularChannelConfig(ADC1, ADC_Channel_Vrefint, 4, ADC_SampleTime_15Cycles);  //9 Vrefint
-	
+	/* hw_40_6 swaps the first two phase-voltage ADC inputs. */
+	adc_ordinary_channel_set(ADC1, ADC_CHANNEL_1, 1U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 2U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC1, ADC_CHANNEL_5, 3U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC1, ADC_CHANNEL_17, 4U,
+		ADC_SAMPLETIME_12_5);
 
-	// ADC2 regular channels
-	ADC_RegularChannelConfig(ADC2, ADC_Channel_0, 1, ADC_SampleTime_15Cycles);   //1 sens2
-	ADC_RegularChannelConfig(ADC2, ADC_Channel_11, 2, ADC_SampleTime_15Cycles);  //4 curr2
-	ADC_RegularChannelConfig(ADC2, ADC_Channel_6, 3, ADC_SampleTime_15Cycles);   //7 adc2
-	ADC_RegularChannelConfig(ADC2, ADC_Channel_14, 4, ADC_SampleTime_15Cycles); //10 tmot
+	adc_ordinary_channel_set(ADC2, ADC_CHANNEL_0, 1U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC2, ADC_CHANNEL_11, 2U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC2, ADC_CHANNEL_6, 3U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC2, ADC_CHANNEL_14, 4U,
+		ADC_SAMPLETIME_12_5);
 
+	adc_ordinary_channel_set(ADC3, ADC_CHANNEL_2, 1U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC3, ADC_CHANNEL_12, 2U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC3, ADC_CHANNEL_3, 3U,
+		ADC_SAMPLETIME_12_5);
+	adc_ordinary_channel_set(ADC3, ADC_CHANNEL_13, 4U,
+		ADC_SAMPLETIME_12_5);
 
-	// ADC3 regular channels
-	ADC_RegularChannelConfig(ADC3, ADC_Channel_2, 1, ADC_SampleTime_15Cycles);   //2 sens3
-	ADC_RegularChannelConfig(ADC3, ADC_Channel_12, 2, ADC_SampleTime_15Cycles);  //5 curr3
-	ADC_RegularChannelConfig(ADC3, ADC_Channel_3, 3, ADC_SampleTime_15Cycles);   //8 tmos
-	ADC_RegularChannelConfig(ADC3, ADC_Channel_13, 4, ADC_SampleTime_15Cycles);  //11an_in
-
-
-	// Injected channels
-	ADC_InjectedChannelConfig(ADC1, ADC_Channel_10, 1, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC2, ADC_Channel_11, 1, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC3, ADC_Channel_12, 1, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC1, ADC_Channel_10, 2, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC2, ADC_Channel_11, 2, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC3, ADC_Channel_12, 2, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC1, ADC_Channel_10, 3, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC2, ADC_Channel_11, 3, ADC_SampleTime_15Cycles);
-	ADC_InjectedChannelConfig(ADC3, ADC_Channel_12, 3, ADC_SampleTime_15Cycles);
+	adc_preempt_channel_length_set(ADC1, HW_ADC_INJ_CHANNELS);
+	adc_preempt_channel_length_set(ADC2, HW_ADC_INJ_CHANNELS);
+	adc_preempt_channel_length_set(ADC3, HW_ADC_INJ_CHANNELS);
+	for (uint8_t rank = 1U; rank <= HW_ADC_INJ_CHANNELS; rank++) {
+		adc_preempt_channel_set(ADC1, ADC_CHANNEL_10, rank,
+			ADC_SAMPLETIME_12_5);
+		adc_preempt_channel_set(ADC2, ADC_CHANNEL_11, rank,
+			ADC_SAMPLETIME_12_5);
+		adc_preempt_channel_set(ADC3, ADC_CHANNEL_12, rank,
+			ADC_SAMPLETIME_12_5);
+	}
 }
 
 void hw_start_i2c(void) {
 	i2cAcquireBus(&HW_I2C_DEV);
 
 	if (!i2c_running) {
-		palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN,
-				PAL_MODE_ALTERNATE(HW_I2C_GPIO_AF) |
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
-		palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN,
-				PAL_MODE_ALTERNATE(HW_I2C_GPIO_AF) |
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
-
+		palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN, HW_I2C_MUX_MODE);
+		palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN, HW_I2C_MUX_MODE);
 		i2cStart(&HW_I2C_DEV, &i2cfg);
 		i2c_running = true;
 	}
@@ -164,69 +123,43 @@ void hw_stop_i2c(void) {
 	if (i2c_running) {
 		palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN, PAL_MODE_INPUT);
 		palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN, PAL_MODE_INPUT);
-
 		i2cStop(&HW_I2C_DEV);
 		i2c_running = false;
-
 	}
 
 	i2cReleaseBus(&HW_I2C_DEV);
 }
 
-/**
- * Try to restore the i2c bus
- */
 void hw_try_restore_i2c(void) {
-	if (i2c_running) {
-		i2cAcquireBus(&HW_I2C_DEV);
+	if (!i2c_running) {
+		return;
+	}
 
-		palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN,
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
+	i2cAcquireBus(&HW_I2C_DEV);
+	palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN, HW_I2C_GPIO_MODE);
+	palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN, HW_I2C_GPIO_MODE);
+	palSetPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
+	palSetPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
+	chThdSleep(1);
 
-		palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN,
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
-
-		palSetPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
-		palSetPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
-
-		chThdSleep(1);
-
-		for(int i = 0;i < 16;i++) {
-			palClearPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
-			chThdSleep(1);
-			palSetPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
-			chThdSleep(1);
-		}
-
-		// Generate start then stop condition
-		palClearPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
-		chThdSleep(1);
+	for (int i = 0; i < 16; i++) {
 		palClearPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
 		chThdSleep(1);
 		palSetPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
 		chThdSleep(1);
-		palSetPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
-
-		palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN,
-				PAL_MODE_ALTERNATE(HW_I2C_GPIO_AF) |
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
-
-		palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN,
-				PAL_MODE_ALTERNATE(HW_I2C_GPIO_AF) |
-				PAL_STM32_OTYPE_OPENDRAIN |
-				PAL_STM32_OSPEED_MID1 |
-				PAL_STM32_PUDR_PULLUP);
-
-		HW_I2C_DEV.state = I2C_STOP;
-		i2cStart(&HW_I2C_DEV, &i2cfg);
-
-		i2cReleaseBus(&HW_I2C_DEV);
 	}
-}
 
+	palClearPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
+	chThdSleep(1);
+	palClearPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
+	chThdSleep(1);
+	palSetPad(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN);
+	chThdSleep(1);
+	palSetPad(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN);
+
+	palSetPadMode(HW_I2C_SCL_PORT, HW_I2C_SCL_PIN, HW_I2C_MUX_MODE);
+	palSetPadMode(HW_I2C_SDA_PORT, HW_I2C_SDA_PIN, HW_I2C_MUX_MODE);
+	HW_I2C_DEV.state = I2C_STOP;
+	i2cStart(&HW_I2C_DEV, &i2cfg);
+	i2cReleaseBus(&HW_I2C_DEV);
+}

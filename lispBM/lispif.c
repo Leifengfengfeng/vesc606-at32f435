@@ -29,7 +29,7 @@
 #include "timeout.h"
 #include "lispbm.h"
 #include "mempools.h"
-#include "at32f435_437_flash.h"
+#include "at32f435_437_conf.h"
 #include "lbm_prof.h"
 #include "utils.h"
 

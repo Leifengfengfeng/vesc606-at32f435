@@ -12,7 +12,7 @@
 
 #if HAL_USE_I2C || defined(__DOXYGEN__)
 
-#include "at32f435_437_i2c.h"
+#include "at32f435_437_conf.h"
 
 #if !defined(AT32_I2C_USE_I2C1) || defined(__DOXYGEN__)
 #define AT32_I2C_USE_I2C1                  FALSE

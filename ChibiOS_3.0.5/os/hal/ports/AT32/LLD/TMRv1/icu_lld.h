@@ -12,7 +12,7 @@
 
 #if HAL_USE_ICU || defined(__DOXYGEN__)
 
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 
 #if !defined(AT32_ICU_USE_TMR1) || defined(__DOXYGEN__)
 #define AT32_ICU_USE_TMR1 FALSE

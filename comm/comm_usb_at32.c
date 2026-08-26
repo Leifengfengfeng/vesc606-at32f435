@@ -12,7 +12,7 @@
 #include "comm_usb_at32.h"
 #include "timer.h"
 
-#include "at32f435_437_crm.h"
+#include "at32f435_437_conf.h"
 #include "cdc_class.h"
 #include "cdc_desc.h"
 #include "usb_core.h"

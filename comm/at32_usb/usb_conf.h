@@ -5,7 +5,7 @@
 
 #include <stddef.h>
 
-#include "at32f435_437_usb.h"
+#include "at32f435_437_conf.h"
 
 #define USE_OTG_DEVICE_MODE
 

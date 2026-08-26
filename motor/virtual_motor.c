@@ -25,7 +25,7 @@
 #include "stdio.h"
 #include "commands.h"
 #include "encoder/encoder.h"
-#include "at32f435_437_adc.h"
+#include "at32f435_437_conf.h"
 
 typedef struct{
 	//constant variables

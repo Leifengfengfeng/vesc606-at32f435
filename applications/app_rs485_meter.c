@@ -20,8 +20,7 @@
 #include "hw.h"
 #include "mc_interface.h"
 #include "utils.h"
-#include "at32f435_437_crm.h"
-#include "at32f435_437_usart.h"
+#include "at32f435_437_conf.h"
 #include <string.h>
 #include <math.h>
 

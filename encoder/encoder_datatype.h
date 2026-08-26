@@ -26,7 +26,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "spi_bb.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 
 typedef enum {
 	ENCODER_TYPE_NONE = 0,

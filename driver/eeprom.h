@@ -25,7 +25,7 @@
 #define __EEPROM_H
 
 /* Includes ------------------------------------------------------------------*/
-#include "at32f435_437_flash.h"
+#include "at32f435_437_conf.h"
 #include "datatypes.h"
 
 /* Exported constants --------------------------------------------------------*/

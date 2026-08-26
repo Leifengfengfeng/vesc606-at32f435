@@ -3,8 +3,12 @@
 # NOTE: Can be overridden externally.
 #
 
-# This makefile has one immutable target: AT32F435RGT7 on 72_240DHP.
-# Unported STM32-era sources can remain as references but are not selectable.
+# This makefile builds one AT32F435 VESC board selected by the root Makefile.
+# HW_DIR, HW_SRC and HW_HEADER are passed explicitly for every board target.
+
+HW_DIR ?= hwconf/72_240DHP
+HW_SRC ?= $(HW_DIR)/hw_72_240DHP.c
+HW_HEADER ?= hw_72_240DHP.h
 
 USE_LISPBM ?= 1
 
@@ -110,6 +114,7 @@ include $(CHIBIOS)/os/rt/ports/ARMCMx/compilers/GCC/mk/port_v7m.mk
 # AT32 peripheral library (I2C/SPI/SCFG/EXINT included), so compile the full
 # vendor source list rather than the early bring-up whitelist.
 include $(CHIBIOS)/ext/stdperiph_at32f435/at32lib.mk
+include $(CHIBIOS)/ext/usb_at32f435/usb_at32f435.mk
 include applications/applications.mk
 include libcanard/canard.mk
 include encoder/encoder.mk
@@ -119,17 +124,6 @@ ifeq ($(USE_LISPBM),1)
   include lispBM/lispbm.mk
   USE_OPT += -DUSE_LISPBM
 endif
-
-# AT32F435 USB device middleware supplied by Firmware Library V2.2.6.
-AT32FWLIB = AT32F435_437_Firmware_Library_V2.2.6
-AT32USBD = $(AT32FWLIB)/middlewares/usb_drivers
-AT32CDC = $(AT32FWLIB)/middlewares/usbd_class/cdc
-AT32USBDEVSRC = $(AT32USBD)/src/usb_core.c \
-                $(AT32USBD)/src/usbd_core.c \
-                $(AT32USBD)/src/usbd_int.c \
-                $(AT32USBD)/src/usbd_sdr.c \
-                $(AT32CDC)/cdc_class.c \
-                $(AT32CDC)/cdc_desc.c
 
 # Define linker script file here
 LDSCRIPT = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/ld/AT32F435xG.ld
@@ -143,7 +137,7 @@ CSRC = $(STARTUPSRC) \
        $(HALSRC) \
        $(PLATFORMSRC) \
        $(AT32SRC) \
-       $(AT32USBDEVSRC) \
+       $(AT32USBSRC) \
        main.c \
        flash_helper.c \
        conf_general.c \
@@ -179,7 +173,7 @@ CSRC = $(STARTUPSRC) \
        motor/virtual_motor.c \
        $(ENCSRC) \
        hwconf/hw.c \
-       hwconf/72_240DHP/board_at32f435.c \
+       hwconf/board.c \
        comm/comm_usb_serial.c \
        comm/comm_usb.c \
        comm/comm_can.c \
@@ -225,10 +219,10 @@ TCPPSRC =
 # List ASM source files here
 ASMSRC = $(STARTUPASM) $(PORTASM) $(OSALASM)
 
-INCDIR = . hwconf/72_240DHP hwconf \
+INCDIR = . $(HW_DIR) hwconf \
          $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
          $(HALINC) $(PLATFORMINC) $(AT32INC) \
-         $(AT32USBD)/inc $(AT32CDC) \
+         $(AT32USBINC) \
          applications comm comm/at32_usb driver driver/lora driver/nrf encoder \
          $(CANARDINC) $(IMUINC) motor util \
          util/lzo qmlui blackmagic
@@ -286,8 +280,8 @@ CPPWARN = -Wall -Wextra -Wundef
 # List all user C define here, like -D_DEBUG=1
 UDEFS = -DAT32F435RGT7 -DHEXT_VALUE=8000000U \
         -DUSE_STDPERIPH_DRIVER \
-        -DHW_SOURCE=\"hwconf/72_240DHP/hw_72_240DHP.c\" \
-        -DHW_HEADER=\"hw_72_240DHP.h\" \
+        -DHW_SOURCE=\"$(HW_SRC)\" \
+        -DHW_HEADER=\"$(HW_HEADER)\" \
         -DGIT_COMMIT_HASH=\"at32f435-port\"
 
 # Define ASM defines here

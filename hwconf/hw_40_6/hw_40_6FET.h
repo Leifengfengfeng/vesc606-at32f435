@@ -21,6 +21,8 @@
 #define HW_40_6FET_H_
 
 #define HW_NAME "40_6FET"
+#define HAS_BLACKMAGIC 0
+#define HW_HAS_NO_CAN
 
 // HW properties
 // #define HW_HAS_3_SHUNTS
@@ -74,7 +76,7 @@
 #define ADC_IND_SENS3 2
 #define ADC_IND_CURR1 3
 #define ADC_IND_CURR2 4 // 5 FOR 2 SHUNTS
-#define ADC_IND_CURR3 5 // 4这是旧版，没有更换23相
+#define ADC_IND_CURR3 5 // Legacy phase order; phases 2 and 3 are not swapped.
 #define ADC_IND_EXT 6
 #define ADC_IND_EXT2 7
 #define ADC_IND_TEMP_MOS 8
@@ -122,7 +124,7 @@
 
 // UART Peripheral
 #define HW_UART_DEV SD3
-#define HW_UART_GPIO_AF GPIO_AF_USART3
+#define HW_UART_GPIO_AF GPIO_MUX_7
 #define HW_UART_TX_PORT GPIOB
 #define HW_UART_TX_PIN 10
 #define HW_UART_RX_PORT GPIOB
@@ -131,7 +133,7 @@
 // Permanent UART Peripheral (for NRF52)
 #define HW_UART_P_BAUD 115200
 #define HW_UART_P_DEV SD4
-#define HW_UART_P_GPIO_AF GPIO_AF_UART4
+#define HW_UART_P_GPIO_AF GPIO_MUX_8
 #define HW_UART_P_TX_PORT GPIOC
 #define HW_UART_P_TX_PIN 10
 #define HW_UART_P_RX_PORT GPIOC
@@ -139,17 +141,17 @@
 
 // ICU Peripheral for servo decoding
 #define HW_USE_SERVO_TIM4
-#define HW_ICU_TIMER TIM4
-#define HW_ICU_TIM_CLK_EN() RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM4, ENABLE)
+#define HW_ICU_TIMER TMR4
+#define HW_ICU_TIM_CLK_EN() crm_periph_clock_enable(CRM_TMR4_PERIPH_CLOCK, TRUE)
 #define HW_ICU_DEV ICUD4
 #define HW_ICU_CHANNEL ICU_CHANNEL_1
-#define HW_ICU_GPIO_AF GPIO_AF_TIM4
+#define HW_ICU_GPIO_AF GPIO_MUX_2
 #define HW_ICU_GPIO GPIOB
 #define HW_ICU_PIN 6
 
 // I2C Peripheral
 #define HW_I2C_DEV I2CD2
-#define HW_I2C_GPIO_AF GPIO_AF_I2C2
+#define HW_I2C_GPIO_AF GPIO_MUX_4
 #define HW_I2C_SCL_PORT GPIOB
 #define HW_I2C_SCL_PIN 10
 #define HW_I2C_SDA_PORT GPIOB
@@ -162,20 +164,20 @@
 #define HW_HALL_ENC_PIN2 7
 #define HW_HALL_ENC_GPIO3 GPIOC
 #define HW_HALL_ENC_PIN3 8
-#define HW_ENC_TIM TIM3
-#define HW_ENC_TIM_AF GPIO_AF_TIM3
-#define HW_ENC_TIM_CLK_EN() RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE)
-#define HW_ENC_EXTI_PORTSRC EXTI_PortSourceGPIOC
-#define HW_ENC_EXTI_PINSRC EXTI_PinSource8
-#define HW_ENC_EXTI_CH EXTI9_5_IRQn
-#define HW_ENC_EXTI_LINE EXTI_Line8
-#define HW_ENC_EXTI_ISR_VEC EXTI9_5_IRQHandler
-#define HW_ENC_TIM_ISR_CH TIM3_IRQn
-#define HW_ENC_TIM_ISR_VEC TIM3_IRQHandler
+#define HW_ENC_TIM TMR3
+#define HW_ENC_TIM_AF GPIO_MUX_2
+#define HW_ENC_TIM_CLK_EN() crm_periph_clock_enable(CRM_TMR3_PERIPH_CLOCK, TRUE)
+#define HW_ENC_EXTI_PORTSRC SCFG_PORT_SOURCE_GPIOC
+#define HW_ENC_EXTI_PINSRC SCFG_PINS_SOURCE8
+#define HW_ENC_EXTI_CH EXINT9_5_IRQn
+#define HW_ENC_EXTI_LINE EXINT_LINE_8
+#define HW_ENC_EXTI_ISR_VEC Vector9C
+#define HW_ENC_TIM_ISR_CH TMR3_GLOBAL_IRQn
+#define HW_ENC_TIM_ISR_VEC VectorB4
 
 // SPI pins
 #define HW_SPI_DEV SPID1
-#define HW_SPI_GPIO_AF GPIO_AF_SPI1
+#define HW_SPI_GPIO_AF GPIO_MUX_5
 #define HW_SPI_PORT_NSS GPIOA
 #define HW_SPI_PIN_NSS 4
 #define HW_SPI_PORT_SCK GPIOA
@@ -208,7 +210,7 @@
 #define READ_HALL2() palReadPad(HW_HALL_ENC_GPIO2, HW_HALL_ENC_PIN2)
 #define READ_HALL3() palReadPad(HW_HALL_ENC_GPIO3, HW_HALL_ENC_PIN3)
 
-// Override dead time. See the stm32f4 reference manual for calculating this value.
+// Override dead time using the AT32 TMR dead-time encoding.
 #define HW_DEAD_TIME_NSEC 480.0
 
 // Default setting overrides
@@ -221,8 +223,8 @@
 #ifndef MCCONF_DEFAULT_MOTOR_TYPE
 #define MCCONF_DEFAULT_MOTOR_TYPE MOTOR_TYPE_FOC
 #endif
-#ifndef MCCONF_FOC_F_SW
-#define MCCONF_FOC_F_SW 25000.0
+#ifndef MCCONF_FOC_F_ZV
+#define MCCONF_FOC_F_ZV 25000.0
 #endif
 #ifndef MCCONF_L_MAX_ABS_CURRENT
 #define MCCONF_L_MAX_ABS_CURRENT 60.0 // The maximum absolute current above which a fault is generated
@@ -259,4 +261,4 @@
 #define HW_LIM_DUTY_MAX 0.0, 0.99
 #define HW_LIM_TEMP_FET -40.0, 120.0
 
-#endif /* HW_72_240_H_ */
+#endif /* HW_40_6FET_H_ */

@@ -19,9 +19,7 @@
 
 #include "timeout.h"
 #include "mc_interface.h"
-#include "at32f435_437_crm.h"
-#include "at32f435_437_debug.h"
-#include "at32f435_437_wdt.h"
+#include "at32f435_437_conf.h"
 #include "shutdown.h"
 #include "utils.h"
 

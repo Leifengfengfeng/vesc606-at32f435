@@ -33,7 +33,7 @@
 #include "mempools.h"
 #include "terminal.h"
 #include "app.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 
 #include <math.h>
 

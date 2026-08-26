@@ -20,10 +20,6 @@
 #include "ch.h"
 #include "hal.h"
 #include "at32f435_437_conf.h"
-#include "at32f435_437_adc.h"
-#include "at32f435_437_crm.h"
-#include "at32f435_437_dma.h"
-#include "at32f435_437_tmr.h"
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
@@ -343,7 +339,8 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	tmr_period_buffer_enable(TMR1, TRUE);
 
 	tmr_brkdt_default_para_init(&brkdt);
-	brkdt.deadtime = conf_general_calculate_deadtime(HW_DEAD_TIME_NSEC, SYSTEM_CORE_CLOCK);
+	/* TMR1 is reset to TMR_CLOCK_DIV1, so TDTS is derived from TMRCLK2. */
+	brkdt.deadtime = conf_general_calculate_deadtime(HW_DEAD_TIME_NSEC, AT32_TMRCLK2);
 	brkdt.auto_output_enable = FALSE;
 	brkdt.fcsoen_state = TRUE;
 	brkdt.fcsodis_state = TRUE;

@@ -20,9 +20,8 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "hw_72_240DHP.h"
-
-#include "at32f435_437_adc.h"
+#include "hw.h"
+#include "at32f435_437_conf.h"
 
 #define HW_OUTPUT_MODE (PAL_AT32_MODE_OUTPUT | PAL_AT32_OTYPE_PUSHPULL | \
 						PAL_AT32_DRIVE_MODERATE | PAL_AT32_PULL_NONE)

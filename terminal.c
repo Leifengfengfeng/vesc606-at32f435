@@ -38,7 +38,7 @@
 #include "mempools.h"
 #include "crc.h"
 #include "firmware_metadata.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 
 #include <string.h>
 #include <ctype.h>

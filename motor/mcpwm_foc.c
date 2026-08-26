@@ -26,10 +26,7 @@
 #include "mc_interface.h"
 #include "ch.h"
 #include "hal.h"
-#include "at32f435_437_adc.h"
-#include "at32f435_437_crm.h"
-#include "at32f435_437_dma.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 #include "digital_filter.h"
 #include "utils_math.h"
 #include "utils_sys.h"
@@ -51,7 +48,6 @@
 #define MCPWM_FOC_ADC_CAL_TIMEOUT 2880000U
 #define MCPWM_FOC_ADC_IRQ_PRIORITY 5U
 #define MCPWM_FOC_TIMER_IRQ_PRIORITY 6U
-#define MCPWM_FOC_DEADTIME_REG 0x85U /* 479.17 ns at 288 MHz */
 
 /*
  * Variable switching-frequency scheduler.
@@ -318,7 +314,8 @@ static void timer_reinit(int f_zv)
 #endif
 
 	tmr_brkdt_default_para_init(&brkdt);
-	brkdt.deadtime = MCPWM_FOC_DEADTIME_REG;
+	/* TMR1 is reset to TMR_CLOCK_DIV1, so TDTS is derived from TMRCLK2. */
+	brkdt.deadtime = conf_general_calculate_deadtime(HW_DEAD_TIME_NSEC, AT32_TMRCLK2);
 	brkdt.auto_output_enable = FALSE;
 	brkdt.fcsoen_state = TRUE;
 	brkdt.fcsodis_state = TRUE;

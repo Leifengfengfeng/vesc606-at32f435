@@ -21,8 +21,7 @@
 
 #include "ch.h"
 #include "hal.h"
-#include "at32f435_437_crm.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 
 #include <stdio.h>
 #include <math.h>

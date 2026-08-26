@@ -24,7 +24,7 @@
 #include "mcpwm.h"
 #include "mcpwm_foc.h"
 #include "ledpwm.h"
-#include "at32f435_437_tmr.h"
+#include "at32f435_437_conf.h"
 #include "hw.h"
 #include "terminal.h"
 #include "utils_math.h"
@@ -292,7 +292,7 @@ void mc_interface_init(void)
 	case MOTOR_TYPE_BLDC:
 	case MOTOR_TYPE_DC:
 		// BLDC/DC 的 mcpwm 实现负责 PWM 输出与开关频率控制
-		mcpwm_init(&motor_now()->m_conf);
+		mcpwm_init(&motor_now()->m_conf); // 这里决定阉割掉BLDC/DC
 		break;
 
 	case MOTOR_TYPE_FOC:
@@ -491,7 +491,7 @@ void mc_interface_set_configuration(mc_configuration *configuration)
 		case MOTOR_TYPE_BLDC:
 		case MOTOR_TYPE_DC:
 			// 初始化 BLDC/DC 的 mcpwm 实现：此调用会设置 PWM 定时器、GPIO 及相关回调
-			mcpwm_init(&motor->m_conf);
+			mcpwm_init(&motor->m_conf); // 这里决定阉割掉BLDC/DC
 			break;
 
 		case MOTOR_TYPE_FOC:

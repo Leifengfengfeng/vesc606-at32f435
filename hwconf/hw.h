@@ -21,7 +21,7 @@
 #define HW_H_
 
 #include "at32f435_437.h"
-#include "at32f435_437_crm.h"
+#include "at32f435_437_conf.h"
 #include HW_HEADER
 
 #ifdef HW_HAS_DRV8301

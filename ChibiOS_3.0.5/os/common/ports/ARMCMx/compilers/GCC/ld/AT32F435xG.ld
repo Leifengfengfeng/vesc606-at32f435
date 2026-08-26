@@ -252,3 +252,9 @@ ASSERT(SIZEOF(.text_fast) <= LENGTH(flash_fast),
        ".text_fast exceeds the remaining 256 KiB zero-wait region")
 ASSERT(__ram4_free__ <= ORIGIN(libif),
        ".ram4 overlaps the fixed 2 KiB .libif region")
+ASSERT(__flash_new_app_start__ == 0x08080000,
+       "OTA staging base must match the AT32 application contract")
+ASSERT(__flash_bootloader_start__ == 0x080E0000,
+       "bootloader base must match the AT32 application contract")
+ASSERT(ORIGIN(crcinfo) == 0x0807FFF0,
+       "application CRC metadata must remain below the OTA staging region")

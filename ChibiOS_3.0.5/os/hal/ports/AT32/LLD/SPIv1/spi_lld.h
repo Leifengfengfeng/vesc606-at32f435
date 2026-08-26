@@ -12,7 +12,7 @@
 
 #if HAL_USE_SPI || defined(__DOXYGEN__)
 
-#include "at32f435_437_spi.h"
+#include "at32f435_437_conf.h"
 
 /* STM32F4 and AT32 use the same CR1 bit positions for the VESC settings. */
 #define SPI_CR1_CPHA  (1U << 0U)

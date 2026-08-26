@@ -30,6 +30,7 @@
 #include "hw.h"
 #include "crc.h"
 #include "buffer.h"
+#include "flash_layout.h"
 #include <string.h>
 
 #ifdef USE_LISPBM
@@ -44,17 +45,18 @@
 #define APP_BASE								0
 #define NEW_APP_BASE							8
 #define NEW_APP_SECTORS							3
-#define APP_MAX_SIZE							(1024 * 128 * 4 - 8) // Note that the bootloader needs 8 extra bytes
+#define APP_MAX_SIZE							VESC_APP_IMAGE_MAX_SIZE
 #define QMLUI_BASE								9
 #define LISP_BASE								10
 #define LISP_CONST_BASE							8
 #define QMLUI_MAX_SIZE							(1024 * 128 - 8)
 #define LISP_MAX_SIZE							(1024 * 128 - 8)
-#define AT32_FLASH_SECTOR_SIZE					((uint32_t)0x0800)
+#define AT32_FLASH_SECTOR_SIZE					VESC_FLASH_ERASE_SIZE
+#define VESC_LOGICAL_SECTOR_SIZE				((uint32_t)(128U * 1024U))
 #define FLASH_HELPER_INVALID_ARGUMENT			((uint16_t)101)
 
 // Base address of the Flash sectors
-#define ADDR_FLASH_SECTOR_0    					((uint32_t)0x08000000) // Base @ of Sector 0, 16 Kbytes
+#define ADDR_FLASH_SECTOR_0    					VESC_FLASH_BASE
 #define ADDR_FLASH_SECTOR_1    					((uint32_t)0x08004000) // Base @ of Sector 1, 16 Kbytes
 #define ADDR_FLASH_SECTOR_2    					((uint32_t)0x08008000) // Base @ of Sector 2, 16 Kbytes
 #define ADDR_FLASH_SECTOR_3						((uint32_t)0x0800C000) // Base @ of Sector 3, 16 Kbytes
@@ -62,10 +64,10 @@
 #define ADDR_FLASH_SECTOR_5    					((uint32_t)0x08020000) // Base @ of Sector 5, 128 Kbytes
 #define ADDR_FLASH_SECTOR_6     				((uint32_t)0x08040000) // Base @ of Sector 6, 128 Kbytes
 #define ADDR_FLASH_SECTOR_7     				((uint32_t)0x08060000) // Base @ of Sector 7, 128 Kbytes
-#define ADDR_FLASH_SECTOR_8     				((uint32_t)0x08080000) // Base @ of Sector 8, 128 Kbytes
+#define ADDR_FLASH_SECTOR_8     				VESC_OTA_STAGING_BASE
 #define ADDR_FLASH_SECTOR_9 				    ((uint32_t)0x080A0000) // Base @ of Sector 9, 128 Kbytes
 #define ADDR_FLASH_SECTOR_10				    ((uint32_t)0x080C0000) // Base @ of Sector 10, 128 Kbytes
-#define ADDR_FLASH_SECTOR_11				    ((uint32_t)0x080E0000) // Base @ of Sector 11, 128 Kbytes
+#define ADDR_FLASH_SECTOR_11				    VESC_BOOTLOADER_BASE
 
 #define VECTOR_TABLE_ADDRESS					((uint32_t*)ADDR_FLASH_SECTOR_0)
 #define VECTOR_TABLE_SIZE						((uint32_t)(ADDR_FLASH_SECTOR_1 - ADDR_FLASH_SECTOR_0))
@@ -88,12 +90,32 @@ const crc_info_t __attribute__((section (".crcinfo"))) crc_info = {0xFFFFFFFF, 0
 
 // Private functions
 static uint16_t erase_region(uint32_t base, uint32_t len);
+static flash_status_type erase_logical_sector_unlocked(uint32_t base);
 static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len);
 static bool range_is_valid(uint32_t base, uint32_t len,
 		uint32_t region_base, uint32_t region_len);
 static void clear_flash_flags(void);
 static uint16_t flash_status_to_result(flash_status_type status);
 static void qmlui_check(int ind);
+static void jump_to_vector(uint32_t msp, uint32_t reset_handler)
+		__attribute__((naked, noreturn));
+
+/*
+ * Enter a reset vector without touching either stack after MSP changes.
+ * r0 and r1 are the standard ARM argument registers for msp/reset_handler.
+ */
+static void jump_to_vector(uint32_t msp, uint32_t reset_handler) {
+	(void)msp;
+	(void)reset_handler;
+	__asm volatile (
+			"msr msp, r0\n"
+			"movs r2, #0\n"
+			"msr control, r2\n"
+			"msr basepri, r2\n"
+			"msr faultmask, r2\n"
+			"isb\n"
+			"bx r1\n");
+}
 
 // Private variables
 typedef struct {
@@ -124,25 +146,71 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 	lispif_stop();
 #endif
 
-	const uint32_t region_size = NEW_APP_SECTORS * 128U * 1024U;
-	if (new_app_size > region_size) {
-		return FLASH_HELPER_INVALID_ARGUMENT;
+	flash_unlock();
+	clear_flash_flags();
+
+	/* Keep the command semantics identical to the STM32 reference. */
+	new_app_size += flash_addr[NEW_APP_BASE];
+
+	mc_interface_ignore_input_both(5000);
+	mc_interface_release_motor_override_both();
+
+	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+		flash_lock();
+		return 100;
 	}
 
-	return erase_region(flash_addr[NEW_APP_BASE], new_app_size);
+	utils_sys_lock_cnt();
+	timeout_configure_IWDT_slowest();
+
+	flash_status_type status = FLASH_OPERATE_DONE;
+	for (int i = 0; i < NEW_APP_SECTORS; i++) {
+		if (new_app_size > flash_addr[NEW_APP_BASE + i]) {
+			status = erase_logical_sector_unlocked(
+					flash_addr[NEW_APP_BASE + i]);
+			if (status != FLASH_OPERATE_DONE) {
+				break;
+			}
+		} else {
+			break;
+		}
+	}
+
+	flash_lock();
+	timeout_configure_IWDT();
+	mc_interface_ignore_input_both(
+			status == FLASH_OPERATE_DONE ? 100 : 5000);
+	utils_sys_unlock_cnt();
+
+	return flash_status_to_result(status);
 }
 
 uint16_t flash_helper_erase_bootloader(void) {
-	return erase_region(flash_addr[BOOTLOADER_BASE], 128U * 1024U);
+	return erase_region(VESC_BOOTLOADER_BASE, VESC_BOOTLOADER_SIZE);
 }
 
 uint16_t flash_helper_write_new_app_data(uint32_t offset, uint8_t *data, uint32_t len) {
-	const uint32_t region_size = NEW_APP_SECTORS * 128U * 1024U;
-	if (!range_is_valid(flash_addr[NEW_APP_BASE] + offset, len,
-			flash_addr[NEW_APP_BASE], region_size)) {
-		return FLASH_HELPER_INVALID_ARGUMENT;
+	/* Normal firmware packages are written relative to the staging base. */
+	if (offset <= VESC_OTA_STAGING_SIZE &&
+			len <= (VESC_OTA_STAGING_SIZE - offset)) {
+		return write_data(VESC_OTA_STAGING_BASE + offset, data, len);
 	}
-	return write_data(flash_addr[NEW_APP_BASE] + offset, data, len);
+
+	/*
+	 * The official protocol uses the same command to update the bootloader,
+	 * with the destination still expressed relative to the staging base.
+	 */
+	const uint32_t bootloader_offset =
+			VESC_BOOTLOADER_BASE - VESC_OTA_STAGING_BASE;
+	if (offset >= bootloader_offset) {
+		const uint32_t local_offset = offset - bootloader_offset;
+		if (local_offset <= VESC_BOOTLOADER_SIZE &&
+				len <= (VESC_BOOTLOADER_SIZE - local_offset)) {
+			return write_data(VESC_BOOTLOADER_BASE + local_offset, data, len);
+		}
+	}
+
+	return FLASH_HELPER_INVALID_ARGUMENT;
 }
 
 uint16_t flash_helper_erase_code(int ind) {
@@ -242,7 +310,22 @@ uint16_t flash_helper_code_flags(int ind) {
  * Stop the system and jump to the bootloader.
  */
 void flash_helper_jump_to_bootloader(void) {
-	typedef void (*pFunction)(void);
+	const volatile uint32_t *bootloader_address =
+			(const volatile uint32_t *)VESC_BOOTLOADER_BASE;
+	const uint32_t bootloader_msp = bootloader_address[0];
+	const uint32_t bootloader_reset = bootloader_address[1];
+	const uint32_t bootloader_reset_address = bootloader_reset & ~1U;
+	const bool msp_in_sram =
+			(bootloader_msp >= 0x20000000U && bootloader_msp <= 0x20060000U) ||
+			(bootloader_msp >= 0x10000000U && bootloader_msp <= 0x10010000U);
+	const bool reset_in_bootloader = (bootloader_reset & 1U) != 0U &&
+			bootloader_reset_address >= VESC_BOOTLOADER_BASE &&
+			bootloader_reset_address < (VESC_BOOTLOADER_BASE + VESC_BOOTLOADER_SIZE);
+
+	/* Never stop the running application for an erased or invalid image. */
+	if (!msp_in_sram || (bootloader_msp & 7U) != 0U || !reset_in_bootloader) {
+		return;
+	}
 
 	mc_interface_release_motor_override();
 	comm_usb_serial_stop();
@@ -251,36 +334,33 @@ void flash_helper_jump_to_bootloader(void) {
 	palSetPadMode(HW_UART_TX_PORT, HW_UART_TX_PIN, PAL_MODE_INPUT);
 	palSetPadMode(HW_UART_RX_PORT, HW_UART_RX_PIN, PAL_MODE_INPUT);
 
+#ifdef HW_UART_P_DEV
+	sdStop(&HW_UART_P_DEV);
+	palSetPadMode(HW_UART_P_TX_PORT, HW_UART_P_TX_PIN, PAL_MODE_INPUT);
+	palSetPadMode(HW_UART_P_RX_PORT, HW_UART_P_RX_PIN, PAL_MODE_INPUT);
+#endif
+
 	// Disable watchdog
 	timeout_configure_IWDT_slowest();
 
 	chSysDisable();
+	__disable_irq();
 
-	pFunction jump_to_bootloader;
+	/* Stop the RTOS tick and remove all inherited interrupt state. */
+	SysTick->CTRL = 0U;
+	SysTick->LOAD = 0U;
+	SysTick->VAL = 0U;
+	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
 
-	// Variable that will be loaded with the start address of the application
-	volatile uint32_t* jump_address;
-	const volatile uint32_t* bootloader_address = (volatile uint32_t*)0x080E0000;
-
-	// Get jump address from application vector table
-	jump_address = (volatile uint32_t*) bootloader_address[1];
-
-	// Load this address into function pointer
-	jump_to_bootloader = (pFunction) jump_address;
-
-	// Clear pending interrupts
-	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk;
-
-	// Disable all interrupts
 	for(int i = 0;i < 8;i++) {
-		NVIC->ICER[i] = NVIC->IABR[i];
+		NVIC->ICER[i] = 0xFFFFFFFFU;
+		NVIC->ICPR[i] = 0xFFFFFFFFU;
 	}
+	SCB->VTOR = VESC_BOOTLOADER_BASE;
+	__DSB();
+	__ISB();
 
-	// Set stack pointer
-	__set_MSP((uint32_t) (bootloader_address[0]));
-
-	// Jump to the bootloader
-	jump_to_bootloader();
+	jump_to_vector(bootloader_msp, bootloader_reset);
 }
 
 uint8_t* flash_helper_get_sector_address(uint32_t fsector) {
@@ -422,9 +502,26 @@ static uint16_t erase_region(uint32_t base, uint32_t len) {
 	timeout_configure_IWDT_slowest();
 
 	flash_status_type status = FLASH_OPERATE_DONE;
-	for (uint32_t offset = 0U; offset < erase_len;
-			offset += AT32_FLASH_SECTOR_SIZE) {
-		status = flash_sector_erase(base + offset);
+	uint32_t offset = 0U;
+	while (offset < erase_len) {
+		const uint32_t address = base + offset;
+		const uint32_t remaining = erase_len - offset;
+
+		/*
+		 * AT32F435xG has 64 KiB blocks made from 32 x 2 KiB sectors.
+		 * Prefer block erase whenever possible: erasing the OTA buffer one
+		 * physical sector at a time can exceed the VESC Tool reply timeout.
+		 */
+		wdt_counter_reload();
+		if ((address & (VESC_FLASH_BLOCK_SIZE - 1U)) == 0U &&
+				remaining >= VESC_FLASH_BLOCK_SIZE) {
+			status = flash_block_erase(address);
+			offset += VESC_FLASH_BLOCK_SIZE;
+		} else {
+			status = flash_sector_erase(address);
+			offset += AT32_FLASH_SECTOR_SIZE;
+		}
+
 		if (status != FLASH_OPERATE_DONE) {
 			break;
 		}
@@ -435,6 +532,31 @@ static uint16_t erase_region(uint32_t base, uint32_t len) {
 	mc_interface_ignore_input_both(100);
 	utils_sys_unlock_cnt();
 	return flash_status_to_result(status);
+}
+
+/*
+ * Hardware replacement for one STM32 128 KiB staging/code sector.
+ * AT32F435xG implements the same logical area as two aligned 64 KiB blocks.
+ * Flash must already be unlocked and the system prepared by the caller.
+ */
+static flash_status_type erase_logical_sector_unlocked(uint32_t base) {
+	if ((base & (VESC_LOGICAL_SECTOR_SIZE - 1U)) != 0U ||
+			!range_is_valid(base, VESC_LOGICAL_SECTOR_SIZE,
+					VESC_FLASH_BASE, VESC_FLASH_END - VESC_FLASH_BASE)) {
+		return FLASH_PROGRAM_ERROR;
+	}
+
+	flash_status_type status = FLASH_OPERATE_DONE;
+	for (uint32_t offset = 0U; offset < VESC_LOGICAL_SECTOR_SIZE;
+			offset += VESC_FLASH_BLOCK_SIZE) {
+		wdt_counter_reload();
+		status = flash_block_erase(base + offset);
+		if (status != FLASH_OPERATE_DONE) {
+			break;
+		}
+	}
+
+	return status;
 }
 
 static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
@@ -520,7 +642,7 @@ static void qmlui_check(int ind) {
 	code_checks[ind].check_done = true;
 }
 
-#define VESC_IF_NVM_REGION_SIZE	(ADDR_FLASH_SECTOR_11 - ADDR_FLASH_SECTOR_10)
+#define VESC_IF_NVM_REGION_SIZE	0U
 
 /**
   * @brief  Reads len bytes to v from nvm at address
@@ -530,14 +652,12 @@ static void qmlui_check(int ind) {
   * @retval Boolean indicating success or failure
   */
 bool flash_helper_read_nvm(uint8_t *v, unsigned int len, unsigned int address) {
-	if ((len > 0U && v == 0) || address > VESC_IF_NVM_REGION_SIZE ||
-			len > (VESC_IF_NVM_REGION_SIZE - address)) {
-		return false;
-	}
+	(void)v;
+	(void)len;
+	(void)address;
 
-	memcpy(v, (uint8_t*)(ADDR_FLASH_SECTOR_11 + address), len);
-
-	return true;
+	/* Sector 11 is the bootloader region on AT32F435 and is never NVM. */
+	return false;
 }
 
 /**
@@ -548,14 +668,12 @@ bool flash_helper_read_nvm(uint8_t *v, unsigned int len, unsigned int address) {
   * @retval Boolean indicating success or failure
   */
 bool flash_helper_write_nvm(uint8_t *v, unsigned int len, unsigned int address) {
-	if ((len > 0U && v == 0) || address > VESC_IF_NVM_REGION_SIZE ||
-			len > (VESC_IF_NVM_REGION_SIZE - address)) {
-		return false;
-	}
+	(void)v;
+	(void)len;
+	(void)address;
 
-	uint16_t res = write_data(ADDR_FLASH_SECTOR_11 + address, v, len);
-
-	return (res == FLASH_HELPER_OK);
+	/* Fail closed until a non-overlapping persistent region is allocated. */
+	return false;
 }
 
 /**
@@ -563,6 +681,6 @@ bool flash_helper_write_nvm(uint8_t *v, unsigned int len, unsigned int address) 
   * @retval Boolean indicating success or failure
   */
 bool flash_helper_wipe_nvm(void) {
-	return (erase_region(ADDR_FLASH_SECTOR_11,
-			VESC_IF_NVM_REGION_SIZE) == FLASH_HELPER_OK);
+	/* Never erase the bootloader in response to a package-NVM request. */
+	return false;
 }

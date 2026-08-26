@@ -23,7 +23,7 @@
 #include "ch.h"
 #include "hal.h"
 #include "mc_interface.h"
-#include "at32f435_437_flash.h"
+#include "at32f435_437_conf.h"
 #include "pwm_servo.h"
 #include "buffer.h"
 #include "terminal.h"
